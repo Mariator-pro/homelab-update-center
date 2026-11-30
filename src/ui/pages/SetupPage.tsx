@@ -762,7 +762,7 @@ export function SetupPage({ setupCommand, configFile, configError, onDone }: { s
       )}
 
       {/* at the bottom of the window, like the action bar of a dialog: pushed down when the step is short, sticky when it is long */}
-      <footer className="sticky bottom-0 z-10 -mx-7 mt-auto -mb-7 border-t border-separator bg-background/90 px-7 py-4 backdrop-blur">
+      <footer className="page-bar sticky bottom-0 z-10 -mb-7 border-t border-separator bg-background/90 py-4 backdrop-blur">
         <div className="flex max-w-4xl flex-wrap items-center gap-2">
           {step > 0 && (
             <Button variant="outline" onPress={() => setStep(step - 1)}>

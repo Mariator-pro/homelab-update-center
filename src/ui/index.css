@@ -23,3 +23,12 @@ body {
     stroke-dashoffset: 23;
   }
 }
+
+/* A bar at the bottom of a page: its background reaches the edge of the window, its content stays at the edge of the
+   page (at most 72rem wide, <main> is the container) */
+.page-bar {
+  margin-top: auto;
+  --extra: max(0px, 100cqw - 72rem);
+  margin-inline: -1.75rem calc(-1.75rem - var(--extra));
+  padding-inline: 1.75rem calc(1.75rem + var(--extra));
+}

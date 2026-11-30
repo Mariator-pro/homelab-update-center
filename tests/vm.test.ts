@@ -618,7 +618,8 @@ describe('setup-system', () => {
 
 // setup-system.ps1, the Windows twin of setup-system (kept in step, CLAUDE.md); runs where pwsh is installed.
 const PWSH = spawnSync('pwsh', ['-v']).status === 0;
-describe.skipIf(!PWSH || process.platform === 'win32')('setup-system.ps1', () => {
+// every call starts PowerShell, which takes about a second on the runners of GitHub
+describe.skipIf(!PWSH || process.platform === 'win32')('setup-system.ps1', { timeout: 30_000 }, () => {
   const SYSTEM = join(ROOT, 'src/helper/setup-system.ps1');
   let tmp: string;
   beforeEach(() => {

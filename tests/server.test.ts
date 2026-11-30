@@ -484,7 +484,8 @@ describe('runs', () => {
     };
     try {
       for (const system of ['pve', 'onpve', 'onpve2']) await post({ system, command: 'pruefen' });
-      await until(async () => (await state()).systems.filter((s) => s.check).length === 3);
+      // the check shows before the run is over (its log is still written), so wait for both
+      await until(async () => (await state()).systems.filter((s) => s.check && !s.running).length === 3);
       expect((await post({ system: 'onpve', command: 'neustart' })).status).toBe(409);
       expect((await post({ system: 'pve', command: 'neustart' })).status).toBe(200);
       await until(async () => !!(await state()).systems.find((s) => s.id === 'onpve')?.rebooting);
@@ -566,7 +567,8 @@ describe('runs', () => {
     const state = async () => JSON.parse((await call(`${other.url}/api/state`, { headers: { [TOKEN_HEADER]: other.token } })).text) as StateView;
     try {
       await call(`${other.url}/api/run`, { method: 'POST', headers: { [TOKEN_HEADER]: other.token, 'Content-Type': 'application/json' }, body: { system: 'pve', command: 'pruefen' } });
-      for (let i = 0; i < 50 && !(await state()).systems[0].check; i++) await new Promise((r) => setTimeout(r, 20));
+      // the check shows before the run is over (its log is still written), and saving waits for no run
+      for (let i = 0; i < 50 && !((s) => !!s.check && !s.running)((await state()).systems[0]!); i++) await new Promise((r) => setTimeout(r, 20));
       const bad = await post({ config: { systems: [{ ...CONFIG.systems[0], host: 'a b' }] } });
       expect(bad.status).toBe(400);
       expect(JSON.parse(bad.text).code).toBe('invalidConfig');
@@ -630,7 +632,7 @@ describe('runs', () => {
       expect((await post({ system: 'docker1', command: 'neustart' })).status).toBe(409); // never the Docker VMs
       expect((await post({ system: 'pve', command: 'neustart' })).status).toBe(409); // not checked yet
       await post({ system: 'pve', command: 'pruefen' });
-      await until(async () => !!(await state()).systems[0].check);
+      await until(async () => ((s) => !!s.check && !s.running)((await state()).systems[0]!));
       expect((await state()).systems[0].check?.result.vms).toEqual([{ id: '100', name: 'home-assistant', status: 'running', oldQemu: false }]);
       expect((await post({ system: 'pve', command: 'neustart' })).status).toBe(200);
       await until(async () => !!(await state()).systems[0].rebooting);
