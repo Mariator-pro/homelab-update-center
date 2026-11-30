@@ -60,8 +60,9 @@ describe('new versions from What’s Up Docker', () => {
   });
 });
 
-// A stand-in for PowerShell that prints the file it was handed through the environment.
-describe('token on Windows', () => {
+// A stand-in for PowerShell that prints the file it was handed through the environment; a shell script, so it runs
+// only on macOS and Linux (the release build runs the tests on Windows too).
+describe.skipIf(process.platform === 'win32')('token on Windows', () => {
   it('hands the file to PowerShell through the environment and reads the token from stdout', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'uc-token-'));
     const bin = join(dir, 'fake-powershell');

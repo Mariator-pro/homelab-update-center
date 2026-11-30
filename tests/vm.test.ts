@@ -238,7 +238,8 @@ exec "$@"
   afterEach(() => rmSync(fakes, { recursive: true, force: true }));
 
   const changes = (maxLines?: number) => {
-    const r = spawnSync('bash', ['-c', script(maxLines)], { encoding: 'utf8', env: { PATH: `${fakes}:/usr/bin:/bin`, CALLS: join(fakes, 'calls') } });
+    // with a HOME, as the helper script always has one; without it the macOS runner of GitHub ends up in Homebrew
+    const r = spawnSync('bash', ['-c', script(maxLines)], { encoding: 'utf8', env: { PATH: `${fakes}:/usr/bin:/bin`, HOME: fakes, CALLS: join(fakes, 'calls') } });
     expect(r.stderr).toBe('');
     expect(r.status).toBe(0);
     return r.stdout;
