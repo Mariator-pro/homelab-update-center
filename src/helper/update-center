@@ -1,0 +1,681 @@
+#!/bin/bash
+# Helper script of the Update Center on pve, PBS and the Docker VMs; started only as forced command of the app key: update-center "<subcommand> [args]"
+#
+# Installed as /usr/local/sbin/update-center, owner root, mode 0755.
+# The request arrives as one single argument ("$SSH_ORIGINAL_COMMAND" in authorized_keys).
+# It is split into words and only known subcommands run; nothing from the request is ever executed.
+
+set -u
+export LC_ALL=C
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Docker VMs: user and compose folder from /etc/update-center.conf (written by update-center-setup install)
+CONF=/etc/update-center.conf
+DOCKER_USER=
+DOCKER_DIR=
+# system update (ADR 0008): apt runs as its own transient service, so a dropped SSH connection does not stop it
+APT_UNIT=update-center-apt
+APT_LOGS=/var/log/update-center
+# restart of the VMs after a new QEMU on pve (spec/capabilities/vm-restart.md), also a transient service
+VMS_UNIT=update-center-vms
+# PBS night and PBS VM come from the app (systems.json) as arguments: neustart [nacht HHMM-HHMM],
+# vms-neustarten [pbs VMID nacht HHMM-HHMM]; empty means no lock
+NIGHT=
+PBS_VMID=
+
+fail() {
+	echo "Error: $1" >&2
+	exit "${2:-2}"
+}
+
+section() {
+	echo "== $1 =="
+}
+
+# Reads DOCKER_USER and DOCKER_DIR from $CONF, never with source: root runs this, so the file must be root's and
+# writable by nobody else, and each value must look like a user name or an absolute path.
+read_conf() {
+	local owner mode key value
+	[ -e "$CONF" ] || return 0
+	read -r owner mode < <(stat -c '%u %a' "$CONF") || fail "$CONF can't be read" 3
+	[ "$owner" = 0 ] || fail "$CONF must belong to root" 3
+	[ $((8#$mode & 8#022)) -eq 0 ] || fail "$CONF must not be writable by group or others" 3
+	# also a last line without a line break
+	while IFS='=' read -r key value || [ -n "$key" ]; do
+		case $key in
+			''|'#'*) ;;
+			DOCKER_USER) [[ $value =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail "$CONF: DOCKER_USER is not valid" 3; DOCKER_USER=$value ;;
+			DOCKER_DIR) [[ $value =~ ^/[A-Za-z0-9._/-]+$ ]] || fail "$CONF: DOCKER_DIR is not valid" 3; DOCKER_DIR=$value ;;
+			*) fail "$CONF: unknown setting $key" 3 ;;
+		esac
+	done < "$CONF"
+}
+
+# the compose file in the folder, under any of the names docker compose looks for
+compose_file() {
+	local f
+	for f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+		[ -f "$1/$f" ] && { echo "$1/$f"; return 0; }
+	done
+	return 1
+}
+
+detect_system() {
+	if command -v pveversion >/dev/null 2>&1; then
+		echo pve
+	elif command -v proxmox-backup-manager >/dev/null 2>&1; then
+		echo pbs
+	elif [ -n "$DOCKER_USER" ] && [ -n "$DOCKER_DIR" ] && compose_file "$DOCKER_DIR" >/dev/null; then
+		echo docker
+	else
+		echo unbekannt
+	fi
+}
+
+newest_kernel() {
+	# newest installed kernel by version, from the kernel images in /boot
+	local f newest=""
+	for f in /boot/vmlinuz-*; do
+		[ -e "$f" ] || continue
+		newest="$newest${f#/boot/vmlinuz-}"$'\n'
+	done
+	printf '%s' "$newest" | sort -V | tail -n 1
+}
+
+kernel_section() {
+	local running newest
+	section kernel
+	running=$(uname -r)
+	newest=$(newest_kernel)
+	echo "laufend=$running"
+	echo "installiert=$newest"
+	if [ -n "$newest" ] && [ "$running" != "$newest" ]; then
+		echo "neustart=ja"
+	elif [ -e /run/reboot-required ]; then
+		echo "neustart=ja"
+	else
+		echo "neustart=nein"
+	fi
+}
+
+# state of the last system update: still running (e.g. after the SSH connection dropped) and how it ended
+last_apply_section() {
+	local log end
+	section systemupdate
+	if apt_busy; then echo "laeuft=ja"; else echo "laeuft=nein"; fi
+	log=$(ls -1 "$APT_LOGS"/*.log 2>/dev/null | grep -vE -- '_(autoremove|vms)\.log$' | tail -n 1)
+	[ -n "$log" ] || return 0
+	echo "log=$log"
+	end=$(grep -E '^apt-exit=' "$log" | tail -n 1)
+	echo "ergebnis=${end#apt-exit=}"
+}
+
+# whether a running VM still uses the QEMU binary it was started with: an update replaces the file, and the link
+# /proc/<pid>/exe then ends in " (deleted)" (proc_pid_exe(5)); pid file of qemu-server: /var/run/qemu-server/<vmid>.pid
+qemu_state() {
+	local pid exe
+	pid=$(cat "/var/run/qemu-server/$1.pid" 2>/dev/null) || { echo unbekannt; return; }
+	exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || { echo unbekannt; return; }
+	case $exe in
+		*" (deleted)") echo alt ;;
+		*) echo ok ;;
+	esac
+}
+
+# VMs of pve: VMID, name, status and, while running, the QEMU state (columns of qm list: VMID, NAME, STATUS, ...)
+vms_section() {
+	local id name status q
+	section vms
+	qm list 2>/dev/null | awk 'NR > 1 { print $1 "\t" $2 "\t" $3 }' | while IFS=$'\t' read -r id name status; do
+		q=-
+		[ "$status" = running ] && q=$(qemu_state "$id")
+		printf '%s\t%s\t%s\t%s\n' "$id" "$name" "$status" "$q"
+	done
+	section vm-neustart
+	if systemctl is-active --quiet "$VMS_UNIT.service"; then echo "laeuft=ja"; else echo "laeuft=nein"; fi
+}
+
+# packages apt-get autoremove would remove now, one name per line; read-only (-s)
+autoremove_packages() {
+	local out
+	out=$(apt-get -s -q autoremove 2>&1) || return 1
+	printf '%s\n' "$out" | awk '$1 == "Remv" { print $2 }'
+}
+
+# old kernels to remove (spec/capabilities/kernel-cleanup.md); which kernels apt keeps decides proxmox-kernel-helper
+# (/etc/apt/apt.conf.d/76pveconf: running, the two newest, pinned)
+autoremove_section() {
+	local list pkg
+	section autoremove
+	if ! list=$(autoremove_packages); then
+		echo "fehler=ja"
+		return 0
+	fi
+	for pkg in $list; do echo "paket=$pkg"; done
+}
+
+# only kernel images and headers may go with "kernel-entfernen"
+is_kernel_package() {
+	[[ $1 =~ ^(proxmox|pve)-(kernel|headers)-[0-9] ]]
+}
+
+cmd_pruefen() {
+	local system=$1 status=0 err
+
+	section system
+	echo "system=$system"
+	echo "hostname=$(hostname)"
+	# the app compares this with its own copy and asks to install it again when they differ
+	echo "helper=$(sha256sum "$0" | cut -c1-16)"
+
+	section paketliste
+	# only stderr is kept; no temp file, since this runs as root
+	if err=$(apt-get update -q 2>&1 >/dev/null); then
+		echo "apt-get update: ok"
+	else
+		echo "apt-get update: fehler"
+		printf '%s\n' "$err"
+		status=1
+	fi
+
+	section pakete
+	apt list --upgradable 2>/dev/null | tail -n +2
+
+	kernel_section
+	last_apply_section
+
+	case $system in
+		pve)
+			autoremove_section
+			section pveversion
+			pveversion
+			# VMs and their state, e.g. after a reboot or a new QEMU
+			vms_section
+			;;
+		pbs)
+			autoremove_section
+			section pbs-version
+			dpkg-query -W -f='${Version}\n' proxmox-backup-server
+			;;
+		docker)
+			section container
+			(cd "$DOCKER_DIR" && docker compose ps -a --format '{{.Service}}\t{{.Image}}\t{{.State}}\t{{.Status}}') || status=1
+			;;
+	esac
+
+	return $status
+}
+
+# package that must never be removed by an update, per system
+important_package() {
+	case $1 in
+		pve) echo proxmox-ve ;;
+		pbs) echo proxmox-backup-server ;;
+		docker) echo docker-ce ;;
+	esac
+}
+
+# reads the output of apt-get -s dist-upgrade on stdin, prints the summary sections
+analyse_simulation() {
+	local system=$1 important line pkg inst=0 remv=0 kernel=nein qemu=nein abbruch=nein
+	important=$(important_package "$system")
+	section probe
+	while IFS= read -r line; do
+		case $line in
+			"Inst "*|"Remv "*) ;;
+			*) continue ;;
+		esac
+		echo "$line"
+		pkg=${line#* }
+		pkg=${pkg%% *}
+		case $line in
+			"Inst "*)
+				inst=$((inst + 1))
+				case $pkg in
+					proxmox-kernel-[0-9]*|linux-image-*) kernel=ja ;; # not proxmox-kernel-helper
+					pve-qemu-kvm) qemu=ja ;;
+				esac
+				;;
+			"Remv "*)
+				remv=$((remv + 1))
+				[ "$pkg" = "$important" ] && abbruch=ja
+				;;
+		esac
+	done
+	section zusammenfassung
+	echo "installieren=$inst"
+	echo "entfernen=$remv"
+	echo "kernel=$kernel"
+	echo "qemu=$qemu"
+	section sperre
+	echo "abbruch=$abbruch"
+	if [ $abbruch = ja ]; then
+		echo "grund=$important would be removed"
+	fi
+}
+
+cmd_probe() {
+	# read-only: no apt-get update here, the app runs pruefen first; -s disables locking (apt-get(8))
+	local system=$1 out
+	if ! out=$(apt-get -s -q dist-upgrade 2>&1); then
+		section probe
+		echo "apt-get -s dist-upgrade: fehler"
+		printf '%s\n' "$out"
+		return 1
+	fi
+	printf '%s\n' "$out" | analyse_simulation "$system"
+}
+
+# changelogs of the packages apt would upgrade (spec/capabilities/system-update.md, Änderungen): read-only, no
+# apt-get update (the app runs pruefen first); the list comes from apt itself, never from the request. One section per
+# source package, since its binary packages share one changelog: the entries newer than the installed version, each
+# line behind "| ", at most CHANGES_MAX_LINES, every download with its own timeout
+CHANGES_MAX_LINES=200
+CHANGES_TIMEOUT=20
+
+cmd_aenderungen() {
+	# plain arrays, one entry per source package (index i): its name, first package, package list, old and new version
+	local line pkg new old src text version n i cut
+	local srcs=() firsts=() lists=() froms=() tos=()
+	# "pve-manager/stable 9.2.32 all [upgradable from: 9.2.28]", as in pruefen
+	local re_pkg='^([a-z0-9][a-z0-9+.-]*)/[^[:space:]]+ ([^[:space:]]+) [^[:space:]]+ \[upgradable from: ([^]]+)\]'
+	# heading of a changelog entry: "pve-manager (9.2.32) trixie; urgency=medium"
+	local re_head='^[a-z0-9][a-z0-9+.-]* \(([^)]+)\)'
+	while IFS= read -r line; do
+		[[ $line =~ $re_pkg ]] || continue
+		pkg=${BASH_REMATCH[1]}
+		new=${BASH_REMATCH[2]}
+		old=${BASH_REMATCH[3]}
+		# Source is empty when it equals the package, and may carry "(version)"
+		src=$(dpkg-query -W -f='${Source}\n' "$pkg" 2>/dev/null | head -n 1)
+		src=${src%% *}
+		[[ $src =~ ^[a-z0-9][a-z0-9+.-]*$ ]] || src=$pkg
+		for ((i = 0; i < ${#srcs[@]}; i++)); do
+			[ "${srcs[i]}" = "$src" ] && break
+		done
+		if [ "$i" -lt ${#srcs[@]} ]; then
+			lists[i]="${lists[i]} $pkg"
+		else
+			srcs[i]=$src
+			firsts[i]=$pkg
+			lists[i]=$pkg
+			tos[i]=$new
+			froms[i]=$old
+		fi
+	done < <(apt list --upgradable 2>/dev/null)
+
+	for ((i = 0; i < ${#srcs[@]}; i++)); do
+		section "aenderungen ${srcs[i]}"
+		echo "pakete=${lists[i]}"
+		echo "alt=${froms[i]}"
+		echo "neu=${tos[i]}"
+		if ! text=$(timeout "$CHANGES_TIMEOUT" apt-get -qq changelog "${firsts[i]}" 2>/dev/null) || [ -z "$text" ]; then
+			echo "fehler=nicht-abrufbar"
+			continue
+		fi
+		# up to the first entry not newer than the installed version; compared by version, not by name, since the
+		# heading names the source package and a binNMU (+b1) has no entry of its own
+		n=0
+		cut=nein
+		while IFS= read -r line; do
+			if [[ $line =~ $re_head ]]; then
+				version=${BASH_REMATCH[1]}
+				dpkg --compare-versions "$version" le "${froms[i]}" && break
+			fi
+			if [ $n -ge $CHANGES_MAX_LINES ]; then
+				cut=ja
+				break
+			fi
+			printf '| %s\n' "$line"
+			n=$((n + 1))
+		done <<< "$text"
+		[ $cut = nein ] || echo "gekuerzt=ja"
+	done
+	return 0
+}
+
+cmd_aktualisieren() {
+	# container update (spec/capabilities/container-update.md): update.sh belongs to the Docker user, so it runs as
+	# that user, never as root (ADR 0007); the user reaches Docker through the group docker
+	local system=$1
+	shift
+	[ "$system" = docker ] || fail "aktualisieren is only available on the Docker VMs" 2
+	[ -x "$DOCKER_DIR/update.sh" ] || fail "$DOCKER_DIR/update.sh is missing or not executable" 1
+	runuser -u "$DOCKER_USER" -- "$DOCKER_DIR/update.sh" "$@"
+}
+
+# checks after a system update, as the manual guides do (homelab/updates/)
+after_checks() {
+	local system=$1 status=0 n
+	section nachher
+	case $system in
+		docker)
+			# an update of docker-ce restarts all containers; Docker may also wait for a network mount (up to 60 s)
+			for n in $(seq 1 45); do
+				(cd "$DOCKER_DIR" && docker compose ps -a --format '{{.State}}' 2>/dev/null) | grep -qvx running || break
+				sleep 2
+			done
+			(cd "$DOCKER_DIR" && docker compose ps -a --format '{{.Service}}\t{{.State}}\t{{.Status}}') || status=1
+			if (cd "$DOCKER_DIR" && docker compose ps -a --format '{{.State}}') | grep -qvx running; then
+				echo "container=nicht-alle-laufen"
+				status=1
+			else
+				echo "container=ok"
+			fi
+			# where Docker's port 2375 is locked by this drop-in, the lock must be there exactly once
+			if [ -f /etc/systemd/system/docker.service.d/dockerproxy-firewall.conf ]; then
+				n=$(iptables -S DOCKER-USER 2>/dev/null | grep -c -- '--ctorigdstport 2375')
+				echo "sperre-2375=$n"
+				[ "$n" -eq 1 ] || status=1
+			fi
+			;;
+		pve)
+			# only where glances is installed
+			if systemctl cat glances.service >/dev/null 2>&1; then
+				if systemctl is-active --quiet glances; then echo "glances=laeuft"; else echo "glances=steht"; status=1; fi
+			fi
+			n=$(grep -c update-center /etc/pve/priv/authorized_keys 2>/dev/null)
+			echo "app-schluessel=${n:-0}"
+			[ "${n:-0}" -eq 1 ] || status=1
+			;;
+		pbs)
+			for n in proxmox-backup proxmox-backup-proxy; do
+				if systemctl is-active --quiet "$n"; then echo "$n=laeuft"; else echo "$n=steht"; status=1; fi
+			done
+			;;
+	esac
+	return $status
+}
+
+# apt-get as transient service (ADR 0012): prints log=<file>, follows the log, returns the exit code of apt-get.
+# $1 is appended to the log name, the rest are the arguments of apt-get
+run_apt() {
+	local suffix=$1 log pid
+	shift
+	mkdir -p "$APT_LOGS" && chmod 700 "$APT_LOGS"
+	log=$APT_LOGS/$(date +%Y-%m-%d_%H%M%S)$suffix.log
+	: > "$log"
+	echo "log=$log"
+	# ADR 0008: no prompts, changed config files stay; the last line of the log carries the exit code of apt-get
+	systemd-run --unit="$APT_UNIT" --collect --wait --quiet -p Type=exec \
+		-p StandardOutput="append:$log" -p StandardError=inherit \
+		-E DEBIAN_FRONTEND=noninteractive -E UCF_FORCE_CONFFOLD=1 -E NEEDRESTART_MODE=l -E LC_ALL=C \
+		/bin/bash -c 'apt-get -y -q -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"; rc=$?; echo "apt-exit=$rc"; exit $rc' apt "$@" &
+	pid=$!
+	tail -n +1 -F --pid="$pid" "$log" 2>/dev/null
+	wait "$pid"
+}
+
+# a restart of the VMs is under way (pve only); nothing else may run then
+vms_busy() {
+	if systemctl is-active --quiet "$VMS_UNIT.service" 2>/dev/null; then
+		echo "Error: VMs are being restarted on this system"
+		return 0
+	fi
+	return 1
+}
+
+# a system update runs as transient service (also after the SSH connection dropped)
+apt_busy() {
+	systemctl is-active --quiet "$APT_UNIT.service"
+}
+
+# backup and night jobs of PBS, from the argument "nacht HHMM-HHMM"
+pbs_night() {
+	local now
+	[ -n "$NIGHT" ] || return 1
+	now=$(date +%H%M)
+	[ $((10#$now)) -ge $((10#${NIGHT%-*})) ] && [ $((10#$now)) -lt $((10#${NIGHT#*-})) ]
+}
+
+night_text() {
+	echo "${NIGHT:0:2}:${NIGHT:2:2} and ${NIGHT:5:2}:${NIGHT:7:2}"
+}
+
+cmd_ausfuehren() {
+	local system=$1 sim summary marker rc status=0
+	if vms_busy; then return 1; fi
+	if apt_busy; then
+		section ausfuehren
+		echo "Error: a system update is already running on this system"
+		return 1
+	fi
+	# a fresh dry run right before: the important package must stay (spec/capabilities/system-update.md)
+	if ! sim=$(apt-get -s -q dist-upgrade 2>&1); then
+		section probe
+		echo "apt-get -s dist-upgrade: fehler"
+		printf '%s\n' "$sim"
+		return 1
+	fi
+	summary=$(printf '%s\n' "$sim" | analyse_simulation "$system")
+	printf '%s\n' "$summary"
+	if printf '%s\n' "$summary" | grep -qx 'abbruch=ja'; then
+		echo "Error: stopped, nothing installed"
+		return 1
+	fi
+
+	marker=$APT_LOGS/.start
+	mkdir -p "$APT_LOGS" && chmod 700 "$APT_LOGS"
+	touch "$marker"
+	section ausfuehren
+	run_apt "" dist-upgrade
+	rc=$?
+
+	section ergebnis
+	echo "apt-exit=$rc"
+	[ "$rc" -eq 0 ] || status=1
+
+	section konfiguration
+	find /etc -newer "$marker" \( -name '*.dpkg-dist' -o -name '*.ucf-dist' \) 2>/dev/null
+
+	after_checks "$system" || status=1
+	kernel_section
+	return $status
+}
+
+# removes old kernels on pve or PBS with apt-get autoremove (spec/capabilities/kernel-cleanup.md): only once the
+# newest kernel runs, only kernel packages, never the running kernel
+cmd_kernel_entfernen() {
+	local system=$1 running newest list pkg abbruch=nein n=0 rc
+	case $system in
+		pve|pbs) ;;
+		*) fail "kernel-entfernen is only available on pve and PBS" 2 ;;
+	esac
+	section kernel-entfernen
+	vms_busy && return 1
+	if apt_busy; then
+		echo "Error: a system update is still running on this system"
+		return 1
+	fi
+	running=$(uname -r)
+	newest=$(newest_kernel)
+	if [ "$running" != "$newest" ]; then
+		echo "Error: the newest kernel $newest is not running yet, reboot first"
+		return 1
+	fi
+	if ! list=$(autoremove_packages); then
+		echo "Error: apt-get -s autoremove failed"
+		return 1
+	fi
+	for pkg in $list; do
+		echo "Remv $pkg"
+		n=$((n + 1))
+		if ! is_kernel_package "$pkg"; then
+			echo "grund=$pkg is not a kernel package"
+			abbruch=ja
+		elif [[ $pkg == *-"$running" || $pkg == *-"$running"-signed ]]; then
+			echo "grund=$pkg is the running kernel"
+			abbruch=ja
+		fi
+	done
+	echo "entfernen=$n"
+	section sperre
+	echo "abbruch=$abbruch"
+	if [ $abbruch = ja ]; then
+		echo "Error: stopped, nothing removed"
+		return 1
+	fi
+	[ $n -gt 0 ] || return 0
+
+	section ausfuehren
+	run_apt _autoremove autoremove
+	rc=$?
+	section ergebnis
+	echo "apt-exit=$rc"
+	kernel_section
+	section kernel-liste
+	for pkg in /boot/vmlinuz-*; do [ -e "$pkg" ] && echo "${pkg#/boot/vmlinuz-}"; done
+	autoremove_section
+	[ "$rc" -eq 0 ] || return 1
+}
+
+# restarts the running VMs of pve that still use the old QEMU binary (spec/capabilities/vm-restart.md): one after the
+# other, shut down through Proxmox and started again, so each gets a new QEMU process; stops at the first error
+cmd_vms_neustarten() {
+	local system=$1 id status ids=() log pid rc
+	[ "$system" = pve ] || fail "vms-neustarten is only available on pve" 2
+	section vms-neustarten
+	vms_busy && return 1
+	if apt_busy; then
+		echo "Error: a system update is still running on this system"
+		return 1
+	fi
+	while IFS=$'\t' read -r id status; do
+		[ "$status" = running ] && [ "$(qemu_state "$id")" = alt ] && ids+=("$id")
+	done < <(qm list 2>/dev/null | awk 'NR > 1 { print $1 "\t" $3 }')
+	echo "vms=${ids[*]}"
+	[ ${#ids[@]} -gt 0 ] || return 0
+	for id in "${ids[@]}"; do
+		if [ "$id" = "$PBS_VMID" ] && pbs_night; then
+			echo "Error: backups and nightly jobs run on VM $PBS_VMID between $(night_text)"
+			return 1
+		fi
+	done
+
+	mkdir -p "$APT_LOGS" && chmod 700 "$APT_LOGS"
+	log=$APT_LOGS/$(date +%Y-%m-%d_%H%M%S)_vms.log
+	: > "$log"
+	section ausfuehren
+	echo "log=$log"
+	# shut down with a timeout, never forced: a VM that does not stop keeps running and the run ends
+	systemd-run --unit="$VMS_UNIT" --collect --wait --quiet -p Type=exec \
+		-p StandardOutput="append:$log" -p StandardError=inherit -E LC_ALL=C \
+		/bin/bash -c '
+			running() { qm status "$1" 2>/dev/null | grep -qx "status: running"; }
+			for id in "$@"; do
+				echo "vm=$id shut down"
+				qm shutdown "$id" --timeout 180
+				if running "$id"; then echo "Error: VM $id still runs after the shutdown, with the old QEMU"; echo "vms-exit=1"; exit 1; fi
+				echo "vm=$id start"
+				qm start "$id"
+				for n in $(seq 1 30); do running "$id" && break; sleep 2; done
+				if ! running "$id"; then echo "Error: VM $id does not run after the start"; echo "vms-exit=1"; exit 1; fi
+				echo "vm-ok=$id"
+			done
+			echo "vms-exit=0"' vms "${ids[@]}" &
+	pid=$!
+	tail -n +1 -F --pid="$pid" "$log" 2>/dev/null
+	wait "$pid"
+	rc=$?
+	section ergebnis
+	echo "vms-exit=$rc"
+	vms_section
+	[ "$rc" -eq 0 ] || return 1
+}
+
+# reboot of pve, PBS or a Docker VM the app may reboot (spec/capabilities/reboot.md): planned 5 s ahead, so the
+# SSH connection ends cleanly
+cmd_neustart() {
+	local system=$1
+	section neustart
+	vms_busy && return 1
+	if apt_busy; then
+		echo "Error: a system update is still running on this system"
+		return 1
+	fi
+	if [ "$system" = pbs ] && pbs_night; then
+		echo "Error: backups and nightly jobs run between $(night_text)"
+		return 1
+	fi
+	echo "laufend=$(uname -r)"
+	echo "installiert=$(newest_kernel)"
+	if systemd-run --unit=update-center-reboot --collect --on-active=5 /bin/systemctl reboot >/dev/null; then
+		echo "neustart=geplant"
+	else
+		echo "Error: the reboot could not be scheduled"
+		return 1
+	fi
+}
+
+# the check list of update-center-setup, read only (ADR 0023)
+cmd_einrichtung_pruefen() {
+	local system=$1 setup=/usr/local/sbin/update-center-setup
+	[ -x "$setup" ] || fail "$setup is missing; install again with setup-system" 1
+	section einrichtung
+	if [ "$system" = docker ]; then
+		"$setup" check docker "$DOCKER_DIR" "$DOCKER_USER"
+	else
+		"$setup" check "$system"
+	fi
+}
+
+# --- entry ---
+
+[ $# -eq 1 ] || fail "expected exactly one argument, for example: update-center pruefen"
+
+read -r -a words <<< "$1"
+[ ${#words[@]} -gt 0 ] || fail "no subcommand given"
+for w in "${words[@]}"; do
+	[[ $w =~ ^[a-z0-9._-]+$ ]] || fail "character not allowed in the call"
+done
+
+# check the request completely before doing anything
+case ${words[0]} in
+	pruefen|probe|aenderungen|ausfuehren|kernel-entfernen|einrichtung-pruefen)
+		[ ${#words[@]} -eq 1 ] || fail "${words[0]} takes no further arguments"
+		;;
+	neustart)
+		if [ ${#words[@]} -eq 3 ] && [ "${words[1]}" = nacht ]; then
+			NIGHT=${words[2]}
+		else
+			[ ${#words[@]} -eq 1 ] || fail "usage: neustart [nacht HHMM-HHMM]"
+		fi
+		;;
+	vms-neustarten)
+		if [ ${#words[@]} -eq 5 ] && [ "${words[1]}" = pbs ] && [ "${words[3]}" = nacht ]; then
+			PBS_VMID=${words[2]}
+			NIGHT=${words[4]}
+			[[ $PBS_VMID =~ ^[1-9][0-9]{2,8}$ ]] || fail "usage: vms-neustarten [pbs VMID nacht HHMM-HHMM]"
+		else
+			[ ${#words[@]} -eq 1 ] || fail "usage: vms-neustarten [pbs VMID nacht HHMM-HHMM]"
+		fi
+		;;
+	aktualisieren)
+		[ ${#words[@]} -ge 2 ] && [ ${#words[@]} -le 3 ] || fail "usage: aktualisieren SERVICE [VERSION]"
+		;;
+	*)
+		fail "unknown subcommand: ${words[0]}"
+		;;
+esac
+
+if [ -n "$NIGHT" ]; then
+	[[ $NIGHT =~ ^([01][0-9]|2[0-3])[0-5][0-9]-([01][0-9]|2[0-3])[0-5][0-9]$ ]] && [ "${NIGHT%-*}" \< "${NIGHT#*-}" ] || fail "nacht must be HHMM-HHMM, from before to"
+fi
+
+[ "$(id -u)" -eq 0 ] || fail "must run as root" 3
+
+read_conf
+system=$(detect_system)
+[ "$system" != unbekannt ] || fail "system not recognized; on a Docker VM install the helper script again with setup-system, $CONF is missing or names no compose folder" 3
+
+case ${words[0]} in
+	pruefen) cmd_pruefen "$system" ;;
+	probe) cmd_probe "$system" ;;
+	aenderungen) cmd_aenderungen ;;
+	ausfuehren) cmd_ausfuehren "$system" ;;
+	neustart) cmd_neustart "$system" ;;
+	kernel-entfernen) cmd_kernel_entfernen "$system" ;;
+	vms-neustarten) cmd_vms_neustarten "$system" ;;
+	einrichtung-pruefen) cmd_einrichtung_pruefen "$system" ;;
+	aktualisieren) cmd_aktualisieren "$system" "${words[@]:1}" ;;
+esac

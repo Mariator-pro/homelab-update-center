@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="92 92 840 840">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4FE3A8"/><stop offset="1" stop-color="#0E9C72"/></linearGradient>
+<clipPath id="clip"><rect x="100" y="100" width="824" height="824" rx="184.33"/></clipPath>
+
+<filter id="gs" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="1.1" stdDeviation="1.1" flood-color="#000" flood-opacity="0.25"/></filter>
+</defs>
+<rect x="100" y="100" width="824" height="824" rx="184.33" fill="url(#bg)"/>
+<g clip-path="url(#clip)">
+<rect x="100" y="100" width="824" height="824" rx="184.33" fill="#FFFFFF" fill-opacity="0.35"/>
+<rect x="100" y="106" width="824" height="824" rx="184.33" fill="url(#bg)"/>
+</g>
+<g transform="translate(231.84 231.84) scale(5.6032)" filter="url(#gs)">
+<g fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"><rect x="17" y="18" width="66" height="28" rx="8"/><rect x="17" y="54" width="66" height="28" rx="8"/><path d="M48 32H70M48 68H70"/></g><circle cx="31" cy="32" r="4.5" fill="#FFFFFF"/><circle cx="31" cy="68" r="4.5" fill="#FFFFFF"/>
+</g>
+</svg>

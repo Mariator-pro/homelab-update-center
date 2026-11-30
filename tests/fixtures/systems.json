@@ -1,0 +1,10 @@
+{
+  "wud": { "url": "https://wud.example.org" },
+  "pbsNight": { "from": "03:30", "to": "04:30" },
+  "systems": [
+    { "id": "pve", "name": "Proxmox VE", "short": "PVE", "type": "pve", "host": "192.0.2.21", "user": "root" },
+    { "id": "pbs", "name": "Proxmox PBS", "short": "PBS", "type": "pbs", "host": "192.0.2.25", "user": "root", "pve": "pve", "vmid": "103" },
+    { "id": "docker1", "name": "VM 101 docker1", "short": "VM 101", "type": "docker", "host": "192.0.2.23", "user": "anna", "pve": "pve", "vmid": "101", "watcher": "local" },
+    { "id": "docker2", "name": "VM 102 docker2", "short": "VM 102", "type": "docker", "host": "192.0.2.24", "user": "anna", "pve": "pve", "vmid": "102", "watcher": "netz" }
+  ]
+}

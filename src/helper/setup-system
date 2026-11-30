@@ -1,0 +1,101 @@
+#!/bin/bash
+# Sets up one system for the Update Center from this computer, with nothing but ssh and scp (ADR 0023):
+#   setup-system USER@HOST install docker [FOLDER]   Docker VM, as its Docker user; FOLDER holds the compose file
+#   setup-system root@HOST install pve|pbs           Proxmox VE or Backup Server
+#   setup-system USER@HOST check docker [FOLDER]     the check list, changes nothing
+#   setup-system root@HOST check pve|pbs
+#   setup-system USER@HOST fix POINT                 fixes one point of the check list, asks first
+#   setup-system USER@HOST uninstall docker|pve|pbs  takes helper script, app key and settings off the system
+#
+# Copies update-center-setup (for install also the helper script, update.sh and the public app key
+# ~/.ssh/update-center.pub) to a new temporary folder on the system, runs it there in this terminal and removes the
+# folder. Passwords, sudo and the question about the host key stay in the terminal; the app never sees them. One SSH
+# connection is shared, so a password is asked only once. The host key lands in known_hosts under HOST as given,
+# which must be the host in systems.json, since the app never asks (BatchMode=yes).
+
+set -eu
+export LC_ALL=C
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+KEY=${UPDATE_CENTER_KEY:-$HOME/.ssh/update-center}
+
+fail() {
+	echo "Error: $1" >&2
+	exit "${2:-1}"
+}
+
+usage() {
+	fail "usage: setup-system USER@HOST install docker [FOLDER] | install pve|pbs | check docker [FOLDER] | check pve|pbs | fix POINT | uninstall docker|pve|pbs" 2
+}
+
+# next to this script in the app, or where they are in the repo
+source_file() {
+	local f
+	for f in "$HERE/$1" "$HERE/../vm/$1"; do
+		[ -f "$f" ] && { echo "$f"; return 0; }
+	done
+	fail "$1 is missing next to setup-system"
+}
+
+[ $# -ge 3 ] || usage
+target=$1
+shift
+user=${target%%@*}
+# no IPv6 address: scp would read its colons as the path
+[[ $target =~ ^[a-z_][a-z0-9_-]*@[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || fail "USER@HOST is not valid: $target" 2
+
+folder=
+case "$1 $2" in
+	"install docker"|"check docker")
+		[ $# -le 3 ] || usage
+		folder=${3:-}
+		# the local shell turned ~/docker into a folder of this computer; on the system it is the user's home
+		case $folder in "$HOME"/*) folder="~/${folder#"$HOME"/}" ;; esac
+		[ -z "$folder" ] || [[ $folder =~ ^~?[A-Za-z0-9._/-]+$ ]] || fail "the folder has characters that are not supported" 2
+		[ "$user" != root ] || fail "set up a Docker VM as its Docker user, not as root" 2
+		;;
+	"uninstall docker")
+		[ $# -eq 2 ] || usage
+		[ "$user" != root ] || fail "set up a Docker VM as its Docker user, not as root" 2
+		;;
+	"install pve"|"install pbs"|"check pve"|"check pbs"|"uninstall pve"|"uninstall pbs")
+		[ $# -eq 2 ] || usage
+		[ "$user" = root ] || fail "set up Proxmox as root@HOST" 2
+		;;
+	"fix "*)
+		[ $# -eq 2 ] && [[ $2 =~ ^[a-z-]+$ ]] || usage
+		;;
+	*) usage ;;
+esac
+
+files=("$(source_file update-center-setup)")
+if [ "$1" = install ]; then
+	[ -f "$KEY.pub" ] || fail "the app key $KEY.pub is missing; make it with: ssh-keygen -t ed25519 -f $KEY"
+	files+=("$(source_file update-center)")
+	[ "$2" != docker ] || files+=("$(source_file update.sh)")
+fi
+
+local_tmp=$(mktemp -d)
+# one connection for all calls: opened first in the background (password and host key asked here), the others use it
+ssh_opts=(-o ControlMaster=no -o "ControlPath=$local_tmp/cm")
+cleanup() {
+	ssh "${ssh_opts[@]}" -O exit "$target" 2>/dev/null || true
+	rm -rf "$local_tmp"
+}
+trap cleanup EXIT
+ssh -fN -o ControlMaster=yes -o "ControlPath=$local_tmp/cm" "$target" || fail "can't connect to $target"
+if [ "$1" = install ]; then
+	cp "$KEY.pub" "$local_tmp/app-key.pub"
+	files+=("$local_tmp/app-key.pub")
+fi
+
+remote=$(ssh "${ssh_opts[@]}" "$target" 'mktemp -d')
+[[ $remote =~ ^/[A-Za-z0-9._/-]+$ ]] || fail "unexpected answer from the system: $remote"
+scp -q "${ssh_opts[@]}" "${files[@]}" "$target:$remote/"
+
+# every word is checked above; FOLDER stays unquoted, so ~ is the home folder on the system
+set +e
+ssh -t "${ssh_opts[@]}" "$target" "bash $remote/update-center-setup $1 $2${folder:+ $folder} ; rc=\$? ; rm -rf $remote ; exit \$rc"
+rc=$?
+set -e
+exit "$rc"

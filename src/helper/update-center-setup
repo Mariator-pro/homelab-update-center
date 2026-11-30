@@ -1,0 +1,444 @@
+#!/bin/bash
+# Checks and sets up a system for the Update Center (ADR 0022, ADR 0023):
+#   update-center-setup check docker [FOLDER [USER]]   checks only, changes nothing
+#   update-center-setup check pve|pbs
+#   update-center-setup fix POINT                      fixes one point of the check list, asks first
+#   update-center-setup install docker [FOLDER]        on a Docker VM, as the Docker user, with sudo
+#   update-center-setup install pve|pbs                on Proxmox VE or the Backup Server, as root
+#   update-center-setup uninstall docker|pve|pbs       takes it all off again (the logs in /var/log/update-center stay)
+#
+# FOLDER holds the compose file; default: DOCKER_DIR from /etc/update-center.conf, else ~/docker. USER is the Docker
+# user, default the one running this (the helper script passes it, since it runs as root).
+#
+# check prints one line per point and ends with exit code 1 when a required point fails:
+#   check=docker-group status=fail need=required fix=auto msg=anna is not in the group docker
+# status: ok, fail, warn, info; need: required (blocks install), recommended, info; fix: auto, manual, none.
+#
+# install expects next to it: update-center (the helper script), app-key.pub (the public app key) and, on a Docker VM,
+# update.sh. It checks everything first and changes nothing when a required point fails. Running it again changes
+# nothing that is already in place; an older line of the app key in authorized_keys is replaced, every other key stays.
+
+set -eu
+export LC_ALL=C
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+HELPER=/usr/local/sbin/update-center
+SETUP=/usr/local/sbin/update-center-setup
+CONF=/etc/update-center.conf
+COMPOSE_NAMES="compose.yaml compose.yml docker-compose.yaml docker-compose.yml"
+
+fail() {
+	echo "Error: $1" >&2
+	exit "${2:-1}"
+}
+
+usage() {
+	fail "usage: update-center-setup check docker [FOLDER [USER]] | check pve|pbs | fix POINT | install docker [FOLDER] | install pve|pbs | uninstall docker|pve|pbs" 2
+}
+
+# runs as root as it is, else through sudo
+as_root() {
+	if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+installed() {
+	dpkg-query -W -f '${Status}' "$1" 2>/dev/null | grep -q 'install ok installed'
+}
+
+# --- check list ---
+
+FAILED=0
+# point status need fix message
+emit() {
+	echo "check=$1 status=$2 need=$3 fix=$4 msg=$5"
+	if [ "$2" = fail ] && [ "$3" = required ]; then FAILED=1; fi
+}
+
+compose_files() {
+	local f
+	for f in $COMPOSE_NAMES; do
+		[ -f "$1/$f" ] && echo "$f"
+	done
+	return 0
+}
+
+check_docker() {
+	local folder=$1 user=$2 home shell files lines
+	home=$(getent passwd "$user" | cut -d: -f6)
+	shell=$(getent passwd "$user" | cut -d: -f7)
+
+	if ! command -v sudo >/dev/null; then
+		emit sudo fail required manual "sudo is not installed (as root: apt install sudo, then usermod -aG sudo $user)"
+	elif id -nG "$user" | tr ' ' '\n' | grep -qxE 'sudo|admin|wheel'; then
+		emit sudo ok required manual "$user may use sudo"
+	else
+		emit sudo warn recommended manual "$user is not in the group sudo; the installation needs sudo rights"
+	fi
+
+	# ADR 0007: sshd runs the forced command through the login shell
+	if [ "$shell" = /bin/bash ]; then
+		emit login-shell ok required auto "the login shell of $user is bash"
+	else
+		emit login-shell fail required auto "the login shell of $user is $shell, it must be /bin/bash"
+	fi
+
+	if [ -f "$home/.ssh/authorized_keys" ]; then
+		emit authorized-keys ok required auto "$home/.ssh/authorized_keys is there"
+	else
+		emit authorized-keys fail required auto "$home/.ssh/authorized_keys is missing"
+	fi
+
+	if id -nG "$user" | tr ' ' '\n' | grep -qx docker; then
+		emit docker-group ok required auto "$user is in the group docker"
+	else
+		emit docker-group fail required auto "$user is not in the group docker"
+	fi
+
+	files=$(compose_files "$folder")
+	if [ ! -d "$folder" ]; then
+		emit compose-file fail required manual "the folder $folder does not exist"
+	elif [ -z "$files" ]; then
+		emit compose-file fail required manual "no compose file in $folder"
+	elif [ "$(printf '%s\n' "$files" | grep -c .)" -gt 1 ]; then
+		emit compose-file fail required manual "more than one compose file in $folder: $(echo $files)"
+	elif ls "$folder"/*compose.override.y*ml >/dev/null 2>&1; then
+		emit compose-file fail required manual "$folder has an override file; the app changes only $files"
+	elif grep -q '^include:' "$folder/$files"; then
+		emit compose-file fail required manual "$files uses include; the app changes only $files"
+	else
+		emit compose-file ok required manual "$folder/$files"
+	fi
+
+	if [ -n "$files" ] && [ "$(printf '%s\n' "$files" | grep -c .)" -eq 1 ]; then
+		# update.sh writes the new version into the image: line; the value of a variable is somewhere else
+		lines=$(grep -nE '^[[:space:]]*image:.*\$' "$folder/$files" | cut -d: -f1 | tr '\n' ' ' | sed 's/ $//')
+		if [ -n "$lines" ]; then
+			emit image-tags fail required manual "image: with a variable in $files, line $lines; write the tag there"
+		else
+			emit image-tags ok required manual "every image: line in $files has a fixed tag"
+		fi
+	fi
+
+	if installed docker-ce; then
+		emit docker-ce ok recommended manual "Docker comes from docker-ce"
+	elif installed docker.io; then
+		emit docker-ce warn recommended manual "Docker comes from docker.io; the helper script warns only for docker-ce that all containers restart"
+	else
+		emit docker-ce warn recommended manual "neither docker-ce nor docker.io is installed"
+	fi
+
+	if installed unattended-upgrades && apt-config dump | grep -q 'Unattended-Upgrade::Automatic-Reboot "true"' &&
+		apt-config dump | grep -q 'APT::Periodic::Unattended-Upgrade "1"'; then
+		emit unattended-upgrades ok recommended auto "unattended-upgrades runs and reboots"
+	else
+		emit unattended-upgrades warn recommended auto "unattended-upgrades does not run or does not reboot; the app reboots this VM only when systems.json allows it"
+	fi
+}
+
+# the enabled package sources as apt sees them, one "site component" per line
+apt_sources() {
+	apt-get indextargets --format '$(SITE) $(COMPONENT)' 2>/dev/null | sort -u
+}
+
+check_proxmox() {
+	local want=$1 login sources
+	if [ "$want" = pve ] && ! command -v pveversion >/dev/null 2>&1; then
+		emit system fail required none "this is not Proxmox VE"
+		return
+	fi
+	if [ "$want" = pbs ] && ! command -v proxmox-backup-manager >/dev/null 2>&1; then
+		emit system fail required none "this is not Proxmox Backup Server"
+		return
+	fi
+
+	login=$(sshd -T 2>/dev/null | awk '$1 == "permitrootlogin" { print $2 }')
+	case $login in
+		yes|prohibit-password|without-password) emit root-login ok required manual "root may log in with a key" ;;
+		*) emit root-login fail required manual "sshd does not let root log in with a key (PermitRootLogin ${login:-unknown})" ;;
+	esac
+
+	sources=$(apt_sources)
+	if printf '%s\n' "$sources" | grep -q 'enterprise\.proxmox\.com'; then
+		emit repositories fail required auto "the enterprise repository is on; without a subscription apt-get update fails with 401"
+	elif ! printf '%s\n' "$sources" | grep -q "download\.proxmox\.com.* $want-no-subscription"; then
+		emit repositories fail required auto "the repository $want-no-subscription is missing"
+	else
+		emit repositories ok required auto "$want-no-subscription is on, the enterprise repository off"
+	fi
+
+	if [ "$want" = pve ]; then
+		if systemctl cat glances.service >/dev/null 2>&1; then
+			emit glances info info none "glances is installed and is checked after updates"
+		else
+			emit glances info info none "glances is not installed and is not checked"
+		fi
+		if [ -e /etc/pve/corosync.conf ]; then
+			emit cluster warn info none "this pve is part of a cluster, which the app does not support; VMs may move between nodes"
+		fi
+		if installed proxmox-backup-server; then
+			emit pbs-on-pve info info none "PBS runs on this host too; the helper script sees only pve here"
+		fi
+	fi
+}
+
+# check docker FOLDER USER or check pve|pbs; exit code 1 when a required point fails
+run_check() {
+	if [ "$1" = docker ]; then check_docker "$2" "$3"; else check_proxmox "$1"; fi
+	return $FAILED
+}
+
+# --- fixes, one point each, run in a terminal ---
+
+ask() {
+	local answer
+	printf '%s [y/N] ' "$1"
+	read -r answer
+	[ "$answer" = y ] || [ "$answer" = Y ] || fail "nothing changed"
+}
+
+fix_point() {
+	local point=$1 user codename product keyring tmp f
+	user=$(id -un)
+	case $point in
+		login-shell)
+			ask "Set the login shell of $user to /bin/bash?"
+			as_root chsh -s /bin/bash "$user"
+			;;
+		authorized-keys)
+			install -d -m 700 "$HOME/.ssh"
+			[ -e "$HOME/.ssh/authorized_keys" ] || install -m 600 /dev/null "$HOME/.ssh/authorized_keys"
+			;;
+		docker-group)
+			ask "Add $user to the group docker? Docker access is as good as root on this VM."
+			as_root usermod -aG docker "$user"
+			echo "Log out and in again, then check again."
+			;;
+		unattended-upgrades)
+			ask "Install unattended-upgrades and let it reboot the VM after updates when needed?"
+			as_root apt-get install -y unattended-upgrades
+			tmp=$(mktemp)
+			printf '%s\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' \
+				'Unattended-Upgrade::Automatic-Reboot "true";' > "$tmp"
+			as_root install -o root -g root -m 644 "$tmp" /etc/apt/apt.conf.d/52update-center
+			rm "$tmp"
+			;;
+		repositories)
+			[ "$(id -u)" -eq 0 ] || fail "run this as root"
+			if command -v pveversion >/dev/null 2>&1; then product=pve; else product=pbs; fi
+			codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+			[[ $codename =~ ^[a-z]+$ ]] || fail "unknown Debian release"
+			ask "Turn off the enterprise repositories and turn on $product-no-subscription?"
+			# .list files: comment out; .sources files: add "Enabled: no" to the paragraph
+			for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+				[ -f "$f" ] && sed -i -E 's|^(deb .*enterprise\.proxmox\.com.*)$|# \1|' "$f"
+			done
+			for f in /etc/apt/sources.list.d/*.sources; do
+				[ -f "$f" ] && grep -q 'enterprise\.proxmox\.com' "$f" || continue
+				awk 'BEGIN { RS = ""; ORS = "\n\n" } /enterprise\.proxmox\.com/ && !/Enabled: *no/ { $0 = $0 "\nEnabled: no" } { print }' "$f" > "$f.new"
+				cat "$f.new" > "$f"
+				rm "$f.new"
+			done
+			if ! apt_sources | grep -q "download\.proxmox\.com.* $product-no-subscription"; then
+				keyring=/usr/share/keyrings/proxmox-archive-keyring.gpg
+				{
+					echo 'Types: deb'
+					echo "URIs: http://download.proxmox.com/debian/$product"
+					echo "Suites: $codename"
+					echo "Components: $product-no-subscription"
+					[ -f "$keyring" ] && echo "Signed-By: $keyring"
+				} > /etc/apt/sources.list.d/update-center-no-subscription.sources
+			fi
+			;;
+		*) fail "this point has no fix of its own; do what its message says" 2 ;;
+	esac
+	echo "done: $point"
+}
+
+# --- install ---
+
+# "ssh-ed25519 AAAA… comment" -> "ssh-ed25519 AAAA…"; refuses anything else
+app_key() {
+	local type key rest
+	[ -f "$HERE/app-key.pub" ] || fail "app-key.pub is missing next to update-center-setup"
+	read -r type key rest < "$HERE/app-key.pub" || true
+	[[ $type =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)$ ]] && [[ $key =~ ^[A-Za-z0-9+/]+=*$ ]] ||
+		fail "app-key.pub is not a public SSH key"
+	echo "$type $key"
+}
+
+units_idle() {
+	local unit
+	for unit in update-center-apt update-center-vms; do
+		if systemctl is-active --quiet "$unit" 2>/dev/null; then
+			fail "$unit is still running; install again once it is done"
+		fi
+	done
+}
+
+# Puts the line for the app key into authorized_keys: drops older lines with the forced command of the helper
+# script, keeps every other key. Never sed -i: on pve the file is a link; cat > keeps link, owner and mode.
+put_key_line() {
+	local ak=$1 line=$2 tmp
+	if grep -qsxF "$line" "$ak"; then
+		echo "already in $ak"
+		return
+	fi
+	tmp=$(mktemp)
+	grep -vF "$HELPER" "$ak" > "$tmp" || true
+	printf '%s\n' "$line" >> "$tmp"
+	cat "$tmp" > "$ak"
+	rm "$tmp"
+	echo "added to $ak"
+}
+
+# Drops every line with the forced command of the helper script, keeps every other key.
+drop_key_lines() {
+	local ak=$1 tmp
+	[ -f "$ak" ] && grep -qF "$HELPER" "$ak" || return 0
+	tmp=$(mktemp)
+	grep -vF "$HELPER" "$ak" > "$tmp" || true
+	cat "$tmp" > "$ak"
+	rm "$tmp"
+	echo "app key removed from $ak"
+}
+
+uninstall() {
+	local type=$1 dir
+	units_idle
+	if [ "$type" = docker ]; then
+		[ "$(id -u)" -ne 0 ] || fail "run this as the Docker user, not as root"
+		dir=$(default_folder)
+		drop_key_lines "$HOME/.ssh/authorized_keys"
+		rm -f "$dir/update.sh"
+		sudo rm -f "$HELPER" "$SETUP" "$CONF" /etc/sudoers.d/update-center
+	else
+		[ "$(id -u)" -eq 0 ] || fail "run this as root"
+		if [ "$type" = pve ]; then drop_key_lines /etc/pve/priv/authorized_keys; else drop_key_lines /root/.ssh/authorized_keys; fi
+		rm -f "$HELPER" "$SETUP"
+	fi
+	echo "--- done: the Update Center is off this system"
+}
+
+# the check list before an install; install creates authorized_keys itself
+checks_pass() {
+	local out
+	out=$(run_check "$@" || true)
+	printf '%s\n' "$out"
+	! printf '%s\n' "$out" | grep -v '^check=authorized-keys ' | grep -q 'status=fail need=required'
+}
+
+install_docker() {
+	local folder=$1 user key compose ak tmp
+	user=$(id -un)
+	[ "$(id -u)" -ne 0 ] || fail "run this as the Docker user, not as root"
+	[[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || fail "the user name $user is not supported"
+	folder=$(cd "$folder" 2>/dev/null && pwd -P) || fail "the folder $1 does not exist"
+	[[ $folder =~ ^/[A-Za-z0-9._/-]+$ ]] || fail "the folder $folder has characters that are not supported"
+
+	# check everything before the first change
+	checks_pass docker "$folder" "$user" || fail "a required point is open, see above (update-center-setup fix POINT)"
+	command -v sudo >/dev/null || fail "sudo is missing"
+	[ -x /usr/sbin/runuser ] || fail "/usr/sbin/runuser is missing"
+	for f in update-center update-center-setup update.sh; do
+		[ -f "$HERE/$f" ] || fail "$f is missing next to update-center-setup"
+	done
+	key=$(app_key)
+	units_idle
+	compose=$(compose_files "$folder")
+
+	echo "--- helper script"
+	sudo install -o root -g root -m 755 "$HERE/update-center" "$HELPER"
+	sudo install -o root -g root -m 755 "$HERE/update-center-setup" "$SETUP"
+
+	echo "--- update.sh in $folder"
+	# owned by the Docker user and started as that user only (ADR 0007)
+	install -m 755 "$HERE/update.sh" "$folder/update.sh"
+
+	echo "--- $CONF"
+	tmp=$(mktemp)
+	printf 'DOCKER_USER=%s\nDOCKER_DIR=%s\n' "$user" "$folder" > "$tmp"
+	sudo install -o root -g root -m 644 "$tmp" "$CONF"
+
+	echo "--- sudoers rule"
+	printf '%s ALL=(root) NOPASSWD: %s\n' "$user" "$HELPER" > "$tmp"
+	sudo visudo -cf "$tmp" >/dev/null
+	sudo install -o root -g root -m 440 "$tmp" /etc/sudoers.d/update-center
+	rm "$tmp"
+	sudo visudo -c >/dev/null
+
+	echo "--- app key"
+	ak=$HOME/.ssh/authorized_keys
+	install -d -m 700 "$HOME/.ssh"
+	[ -e "$ak" ] || install -m 600 /dev/null "$ak"
+	put_key_line "$ak" "command=\"sudo -n $HELPER \\\"\$SSH_ORIGINAL_COMMAND\\\"\",restrict $key update-center"
+	echo "--- done: $user, $folder/$compose"
+}
+
+install_proxmox() {
+	local want=$1 ak key
+	[ "$(id -u)" -eq 0 ] || fail "run this as root"
+	checks_pass "$want" || fail "a required point is open, see above (update-center-setup fix POINT)"
+	if [ "$want" = pve ]; then
+		# /root/.ssh/authorized_keys links here; Proxmox keeps the file in its cluster file system
+		ak=/etc/pve/priv/authorized_keys
+	else
+		ak=/root/.ssh/authorized_keys
+	fi
+	for f in update-center update-center-setup; do
+		[ -f "$HERE/$f" ] || fail "$f is missing next to update-center-setup"
+	done
+	key=$(app_key)
+	units_idle
+
+	echo "--- helper script"
+	install -o root -g root -m 755 "$HERE/update-center" "$HELPER"
+	install -o root -g root -m 755 "$HERE/update-center-setup" "$SETUP"
+
+	echo "--- app key"
+	if [ ! -e "$ak" ]; then
+		install -d -m 700 /root/.ssh
+		install -m 600 /dev/null "$ak"
+	fi
+	put_key_line "$ak" "command=\"$HELPER \\\"\$SSH_ORIGINAL_COMMAND\\\"\",restrict $key update-center"
+	echo "--- done: $want"
+}
+
+# the compose folder: given, else the one of the last install, else ~/docker
+default_folder() {
+	local dir
+	dir=$( [ -r "$CONF" ] && sed -n 's/^DOCKER_DIR=//p' "$CONF" | tail -n 1 || true)
+	echo "${dir:-$HOME/docker}"
+}
+
+# only when run, not when a test reads the functions
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	[ $# -ge 2 ] || usage
+	case "$1 $2" in
+		"check docker")
+			[ $# -le 4 ] || usage
+			run_check docker "${3:-$(default_folder)}" "${4:-$(id -un)}"
+			;;
+		"check pve"|"check pbs")
+			[ $# -eq 2 ] || usage
+			run_check "$2"
+			;;
+		"fix "*)
+			[ $# -eq 2 ] || usage
+			[[ $2 =~ ^[a-z-]+$ ]] || usage
+			fix_point "$2"
+			;;
+		"install docker")
+			[ $# -le 3 ] || usage
+			install_docker "${3:-$(default_folder)}"
+			;;
+		"install pve"|"install pbs")
+			[ $# -eq 2 ] || usage
+			install_proxmox "$2"
+			;;
+		"uninstall docker"|"uninstall pve"|"uninstall pbs")
+			[ $# -eq 2 ] || usage
+			uninstall "$2"
+			;;
+		*) usage ;;
+	esac
+fi
