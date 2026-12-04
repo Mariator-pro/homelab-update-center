@@ -104,6 +104,7 @@ async function start(): Promise<void> {
     config,
     configError,
     ...(process.platform === 'win32' && { tokenCommand: `powershell -NoProfile -ExecutionPolicy Bypass -File "${join(helperDir, 'setup-wud-token.ps1')}"` }),
+    autoCheck: true,
     helperFile: join(helperDir, 'update-center'),
     setupCommand:
       process.platform === 'win32'

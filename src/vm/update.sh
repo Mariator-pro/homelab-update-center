@@ -4,7 +4,8 @@
 # Lives in the compose folder next to the compose file, owned by the Docker user. The helper script of the Update
 # Center starts it as that user (never as root); it also works by hand. Does the steps of Teil B in
 # homelab/updates/docker-updates.md: set the version (only with VERSION), pull, up -d, image prune -a -f, wait and
-# show the state. Never pulls all services.
+# show the state. Never pulls all services. The copy COMPOSE.bak of the compose file goes once the update is done or
+# the old file is back; when up -d fails or the container does not run, it stays as the way back to the old version.
 #
 # Exit code 0: done; 1: a step failed (the output says which); 2: wrong arguments.
 
@@ -99,17 +100,24 @@ if [ -n "$version" ]; then
 	cp -p "$COMPOSE" "$COMPOSE.bak" || fail "could not create the copy $COMPOSE.bak" 1
 	# written back into the same file (same owner, mode and inode), same indentation, quotes and comment; the text goes
 	# through the environment, since awk -v would read backslashes in a comment as escapes
-	TEXT="$head$quote$new$quote$tail" awk -v n="$line" 'NR == n { print ENVIRON["TEXT"]; next } { print }' "$COMPOSE.bak" > "$COMPOSE" ||
-		fail "could not set the version" 1
-	if [ "$(image_lines | awk -F '|' -v n="$line" '$1 == n { print $4 }')" != "$new" ]; then
-		cp -p "$COMPOSE.bak" "$COMPOSE"
+	if ! TEXT="$head$quote$new$quote$tail" awk -v n="$line" 'NR == n { print ENVIRON["TEXT"]; next } { print }' "$COMPOSE.bak" > "$COMPOSE" ||
+		[ "$(image_lines | awk -F '|' -v n="$line" '$1 == n { print $4 }')" != "$new" ]; then
+		cp -p "$COMPOSE.bak" "$COMPOSE" && rm -f "$COMPOSE.bak"
 		fail "could not set the version, old file restored" 1
 	fi
 fi
 
+# the old file back from the copy, then the copy goes
 restore() {
 	if [ -n "$version" ]; then
-		cp -p "$COMPOSE.bak" "$COMPOSE" && echo "old $COMPOSE restored"
+		cp -p "$COMPOSE.bak" "$COMPOSE" && rm -f "$COMPOSE.bak" && echo "old $COMPOSE restored"
+	fi
+}
+
+# the new version is in the compose file, but the service did not come up: the copy stays as the way back
+keep_copy() {
+	if [ -n "$version" ]; then
+		echo "Note: the old $COMPOSE stays as $COMPOSE.bak"
 	fi
 }
 
@@ -120,7 +128,10 @@ if ! docker compose pull "$service" 2>&1; then
 fi
 
 section start
-docker compose up -d "$service" 2>&1 || exit 1
+if ! docker compose up -d "$service" 2>&1; then
+	keep_copy
+	exit 1
+fi
 
 section aufraeumen
 docker image prune -a -f 2>&1 || true
@@ -133,5 +144,8 @@ docker compose ps "$service" --format '{{.Service}}\t{{.Image}}\t{{.State}}\t{{.
 if [ "$(docker compose ps "$service" --format '{{.State}}')" != running ]; then
 	section logs
 	docker compose logs --tail 20 "$service" 2>&1
+	keep_copy
 	exit 1
 fi
+
+[ -z "$version" ] || rm -f "$COMPOSE.bak"

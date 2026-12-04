@@ -25,7 +25,7 @@ export const commandLabel = (t: Texts): Record<Command, string> => ({
 
 // What the running run does, for the spinner.
 export function runningText(t: Texts, s: SystemView): string {
-  if (s.rebooting) return t.rebooting;
+  if (s.rebooting) return s.rebootingWith ? t.rebootingWith(s.rebootingWith) : t.rebooting;
   const texts: Partial<Record<Command, string>> = {
     aktualisieren: t.updating(s.updating),
     ausfuehren: t.applying,
@@ -79,9 +79,18 @@ export function summary(t: Texts, s: SystemView): string {
   if (status === 'updates') return t.summaryUpdates(check.packages.length, containerUpdates(s));
   if (status === 'reboot') {
     if (!check.kernel.rebootPending) return t.summaryOldQemu(oldQemuVms(s).length);
-    return rebootable(s) ? t.summaryReboot : t.summaryRebootSelf;
+    return rebootSummary(t, s);
   }
   return t.summaryOk(!!check.containers);
+}
+
+// Why a reboot is pending: a newer kernel, or only /run/reboot-required (e.g. after an update of libc), where the
+// running kernel is already the newest.
+export function rebootSummary(t: Texts, s: SystemView): string {
+  const k = s.check?.result.kernel;
+  const newKernel = !!k && k.installed !== '' && k.installed !== k.running;
+  if (rebootable(s)) return newKernel ? t.summaryReboot : t.summaryRebootOther;
+  return newKernel ? t.summaryRebootSelf : t.summaryRebootOtherSelf;
 }
 
 // Starts runs; a click the server turns down goes to onError (the popup).

@@ -12,7 +12,7 @@ import { writeRunLog } from '../core/runlog.ts';
 import { APP_KEY, runHelper, type RunResult } from '../core/ssh.ts';
 import { readToken, wudClient, wudWatchers } from '../core/wud.ts';
 import { COMMANDS, mayReboot, nightArg, pbsVmOf, type Command, type Config, type NightWindow, type System } from '../core/systems.ts';
-import { MAX_LINES, TOKEN_HASH, TOKEN_HEADER, withPageData, changesBlocker, cleanupBlocker, vmRestartBlocker, type AppUpdateView, type ErrorCode, type LicensesView, type PrefsView, type SetupCheckView, type SetupView, type StateView, type SystemView, type WudAnswer, type WudWatchersView, applyBlocker, rebootBlocker } from './api.ts';
+import { MAX_LINES, TOKEN_HASH, TOKEN_HEADER, withPageData, changesBlocker, cleanupBlocker, vmRestartBlocker, type AppUpdateView, type ErrorCode, type LicensesView, type PrefsView, type SetupCheckView, type SetupView, type StateView, type SystemView, type WudAnswer, type WudWatchersView, applyBlocker, autoCheckDue, rebootBlocker } from './api.ts';
 
 export interface ServerOptions {
   paths: Paths;
@@ -32,6 +32,7 @@ export interface ServerOptions {
   helperFile?: string; // the app's own copy of the helper script, to tell an outdated one on a system
   setupCommand?: string; // how setup-system is started from this app, shown with the commands to set up a system
   appUpdates?: AppUpdates; // desktop app only
+  autoCheck?: boolean; // check every system on start and once its last check is an hour old (ADR 0026); off in tests
 }
 
 // The desktop app's own updates: the newer release found, and installing it where the app can do that itself.
@@ -44,7 +45,7 @@ export interface AppUpdates {
 const noWud = async (): Promise<WudAnswer> => ({ error: 'noToken' });
 
 // what the page knows about a system and keeps when the assistant saves it unchanged
-const KEPT = ['running', 'updating', 'rebooting', 'updates', 'output', 'lastRun', 'check', 'probe', 'changes', 'apply', 'versions', 'helperOutdated'] as const;
+const KEPT = ['running', 'updating', 'rebooting', 'rebootingWith', 'updates', 'output', 'lastRun', 'check', 'probe', 'changes', 'apply', 'versions', 'helperOutdated'] as const;
 
 const PLATFORM: SetupView['platform'] = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'other';
 const KEY_COMMANDS: Record<SetupView['platform'], string[]> = {
@@ -283,20 +284,24 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
   const runs = new Set<Promise<void>>();
 
   // A system back after a reboot (goesDown: first wait until it is down): check it; else say it did not come back.
+  // A VM that rebooted with its pve and does not answer most likely did not start again (start at boot off).
   const back = async (s: System, goesDown: boolean) => {
     const ok = await waitForHost(s.host, goesDown);
     const sv = views.get(s.id)!;
+    const withPve = !!sv.rebootingWith;
     delete sv.rebooting;
+    delete sv.rebootingWith;
     if (ok) await startRun(s, 'pruefen');
     else {
-      sv.lastRun = { command: 'neustart', at: new Date().toISOString(), code: null, problem: { kind: 'rebootTimeout' } };
+      sv.lastRun = { command: 'neustart', at: new Date().toISOString(), code: null, problem: { kind: withPve ? 'vmNotBack' : 'rebootTimeout' } };
       pushState();
     }
     return ok;
   };
 
-  // One run of the helper script: output live to the page, result parsed, every run logged (also failed ones).
-  const startRun = (system: System, command: Command, args: string[] = []) => {
+  // One run of the helper script: output live to the page, result parsed, every run logged (also failed ones) but
+  // „Prüfen“, which changes nothing (ADR 0026). auto: started by the automatic check, not by a click.
+  const startRun = (system: System, command: Command, args: string[] = [], auto = false) => {
     const v = views.get(system.id)!;
     const request = [command, ...args].join(' ');
     v.running = command;
@@ -330,10 +335,13 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
         delete v.probe; // shows the state before the update
       }
       if (command === 'pruefen' && system.watcher) v.versions = { at, ...(await wud(system.watcher)) };
-      const log = await writeRunLog(o.paths, { system, command: request, start, end: new Date(), code: res.code, output: res.output }).catch((e) => {
-        console.error(e);
-        return undefined;
-      });
+      const log =
+        command === 'pruefen'
+          ? undefined
+          : await writeRunLog(o.paths, { system, command: request, start, end: new Date(), code: res.code, output: res.output }).catch((e) => {
+              console.error(e);
+              return undefined;
+            });
       const problem = problemOf(command, res.code, res.output);
       v.lastRun = {
         command,
@@ -342,6 +350,7 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
         ...(log && { log }),
         ...(command === 'aktualisieren' && { service: args[0], ...(args[1] && { version: args[1] }) }),
         ...(problem && { problem }),
+        ...(auto && { auto }),
       };
       if (command === 'aktualisieren') v.updates[args[0]] = v.lastRun;
       delete v.running;
@@ -354,6 +363,7 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
         // back after the reboot: check it; after pve also the VMs, which reboot with it
         const others = system.type === 'pve' ? SYSTEMS.filter((s) => s.pve === system.id) : [];
         for (const s of [system, ...others]) views.get(s.id)!.rebooting = at;
+        for (const s of others) views.get(s.id)!.rebootingWith = system.name;
         pushState();
         // not in runs: stopping the app must not wait up to 15 minutes for a system to come back
         // the VMs of pve may already be up again when pve answers, so for them only wait until they answer
@@ -376,6 +386,26 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
     void job.finally(() => runs.delete(job));
     return job;
   };
+
+  // Automatic check (ADR 0026): right after the start, then each minute every system that is due. A tick much later
+  // than planned means the computer slept; its network may not be back yet, so that tick only notes the time. Only
+  // one tick in a row waits, so timers the system slows down (App Nap) can't stop the checks.
+  const TICK_MS = 60_000;
+  let lastTick = Date.now();
+  let waited = false;
+  const autoCheck = () => {
+    const now = Date.now();
+    const slept = now - lastTick > 3 * TICK_MS;
+    lastTick = now;
+    if (slept && !waited) {
+      waited = true;
+      return;
+    }
+    waited = false;
+    for (const s of SYSTEMS) if (autoCheckDue(views.get(s.id)!, now)) void startRun(s, 'pruefen', [], true);
+  };
+  const ticker = o.autoCheck ? setInterval(autoCheck, TICK_MS) : undefined;
+  if (o.autoCheck) autoCheck();
 
   const routes: Record<string, (req: IncomingMessage) => Promise<unknown>> = {
     'GET /api/state': async () => state(),
@@ -402,7 +432,15 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
       if (!(await knownHost(system.host))) return { knownHost: false };
       const res = await run(system, 'einrichtung-pruefen', () => {}).catch((e: unknown) => ({ code: null, output: String(e) }));
       const checks = parseSetupChecks(res.output);
-      if (checks.length) return { knownHost: true, checks };
+      const reported = /^helper=(\S+)$/m.exec(res.output)?.[1];
+      const outdated = !!helperHash && reported !== helperHash;
+      // the same system as on the overview (same address, user and type): its note follows this newer check
+      const v = views.get(system.id);
+      if (checks.length && v && v.host === system.host && v.user === system.user && v.type === system.type && v.helperOutdated !== outdated) {
+        v.helperOutdated = outdated;
+        pushState();
+      }
+      if (checks.length) return { knownHost: true, checks, ...(outdated && { helperOutdated: true }) };
       return { knownHost: true, problem: problemOf('einrichtung-pruefen', res.code, res.output) ?? { kind: 'other' } };
     },
     // the watchers of What's Up Docker at this address, with the token stored on this computer
@@ -532,8 +570,10 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
     token,
     open: `${url}/#${TOKEN_HASH}=${token}`,
     page: (html) => withPageData(html, prefs, token),
-    busy: () => [...views.values()].filter((v) => v.running).map((v) => v.name),
+    // „Prüfen“ only reads and writes no log, so it doesn't hold up quitting
+    busy: () => [...views.values()].filter((v) => v.running && v.running !== 'pruefen').map((v) => v.name),
     close: async () => {
+      clearInterval(ticker);
       for (const c of clients) c.end();
       server.close();
       await Promise.all(runs);

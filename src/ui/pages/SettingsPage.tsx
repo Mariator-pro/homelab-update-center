@@ -5,9 +5,9 @@ import { ApiError, get, post } from '../api.ts';
 import { FolderIcon } from '../components/icons.tsx';
 import { LanguageCard } from '../components/LanguageCard.tsx';
 import { isRule, parseLicenses, type LicenseList } from '../licenseText.ts';
+import { REPO } from '../repo.ts';
 import { usePrefs } from '../usePrefs.ts';
 
-const REPO = 'https://github.com/Mariator-pro/homelab-update-center';
 const linkClass = 'text-sm font-medium text-accent no-underline hover:underline';
 
 export function SettingsPage({ state, onSetup }: { state: StateView; onSetup: () => void }) {

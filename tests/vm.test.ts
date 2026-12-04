@@ -1,6 +1,6 @@
 // update.sh and the argument checks of the helper script, with a fake docker on the PATH; never a real Docker.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -21,7 +21,7 @@ volumes:
   netalertx_data:
 `;
 
-// Logs every call; "compose pull" fails when FAIL_PULL is set, the container stops when STATE is set.
+// Logs every call; "compose pull" fails when FAIL_PULL is set, "compose up" when FAIL_UP is set, the container stops when STATE is set.
 // "compose config SERVICE" answers with the image from the file "images" (service and image per line), as Docker
 // would after filling in variables, after a service it depends on.
 const FAKE_DOCKER = `#!/bin/bash
@@ -30,6 +30,7 @@ case "$*" in
   "compose config --services") awk '{ print $1 }' "$IMAGES" ;;
   "compose config "*) printf 'name: test\\nservices:\\n  aaa-dependency:\\n    image: other/dependency:1\\n  %s:\\n    image: %s\\n' "$3" "$(awk -v s="$3" '$1 == s { print $2 }' "$IMAGES")" ;;
   "compose pull "*) [ -z "\${FAIL_PULL-}" ] || { echo "manifest unknown"; exit 1; } ;;
+  "compose up "*) [ -z "\${FAIL_UP-}" ] || { echo "Error response from daemon: port is already allocated"; exit 1; } ;;
   "compose ps "*"{{.State}}") echo "\${STATE:-running}" ;;
   "compose ps "*) printf '%s\\timage\\t%s\\tUp 1 second\\n' "$3" "\${STATE:-running}" ;;
   "compose logs "*) echo "last lines of $5" ;;
@@ -64,7 +65,7 @@ describe('update.sh', () => {
     const r = run(['netalertx', '26.11.5']);
     expect(r.status).toBe(0);
     expect(compose()).toBe(COMPOSE.replace('netalertx:26.10.28', 'netalertx:26.11.5'));
-    expect(readFileSync(join(dir, 'docker', 'docker-compose.yml.bak'), 'utf8')).toBe(COMPOSE);
+    expect(existsSync(join(dir, 'docker', 'docker-compose.yml.bak'))).toBe(false); // the copy is gone after the run
     expect(r.stdout).toContain('alt=ghcr.io/netalertx/netalertx:26.10.28\nneu=ghcr.io/netalertx/netalertx:26.11.5');
     expect(calls()).toEqual([
       'compose config --services',
@@ -93,6 +94,7 @@ describe('update.sh', () => {
     expect(r.status).toBe(1);
     expect(compose()).toBe(COMPOSE);
     expect(calls()).not.toContain('compose up -d netalertx');
+    expect(existsSync(join(dir, 'docker', 'docker-compose.yml.bak'))).toBe(false);
   });
 
   it('finds the image line at any indentation, in compose.yaml, with quotes, past a volume of the same name', () => {
@@ -132,6 +134,22 @@ volumes:
     const r = run(['uptime-kuma'], { STATE: 'exited' });
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('== logs ==\nlast lines of uptime-kuma');
+  });
+
+  it('keeps the copy as the way back when up -d fails after setting the version', () => {
+    const r = run(['netalertx', '26.11.5'], { FAIL_UP: '1' });
+    expect(r.status).toBe(1);
+    expect(compose()).toContain('netalertx:26.11.5');
+    expect(readFileSync(join(dir, 'docker', 'docker-compose.yml.bak'), 'utf8')).toBe(COMPOSE);
+    expect(r.stdout).toContain('Note: the old docker-compose.yml stays as docker-compose.yml.bak');
+    expect(calls()).not.toContain('image prune -a -f');
+  });
+
+  it('keeps the copy when the container does not run after setting the version', () => {
+    const r = run(['netalertx', '26.11.5'], { STATE: 'exited' });
+    expect(r.status).toBe(1);
+    expect(readFileSync(join(dir, 'docker', 'docker-compose.yml.bak'), 'utf8')).toBe(COMPOSE);
+    expect(r.stdout).toContain('stays as docker-compose.yml.bak');
   });
 
   it('refuses unknown services and odd characters before touching anything', () => {
@@ -323,7 +341,7 @@ describe('helper script, kernel-entfernen', () => {
   };
   const FAKES: Record<string, string> = {
     systemctl: '#!/bin/bash\nexit 3\n', // no unit active
-    uname: '#!/bin/bash\necho 7.0.14-31-pve\n',
+    uname: '#!/bin/bash\necho "$RUNNING"\n',
     'apt-get': '#!/bin/bash\nfor p in $REMOVE; do echo "Remv $p [1]"; done\n',
   };
   let fakes: string;
@@ -336,18 +354,18 @@ describe('helper script, kernel-entfernen', () => {
   });
   afterEach(() => rmSync(fakes, { recursive: true, force: true }));
 
-  const cleanup = (remove: string[]) => {
+  const cleanup = (remove: string[], system = 'pve', running = '7.0.14-31-pve') => {
     const script = [
       'set -u',
       'APT_UNIT=update-center-apt VMS_UNIT=update-center-vms',
       ...['section() {', 'fail() {', 'vms_busy() {', 'apt_busy() {', 'autoremove_packages() {', 'is_kernel_package() {', 'cmd_kernel_entfernen() {'].map(fn),
-      'newest_kernel() { echo 7.0.14-31-pve; }',
+      `newest_kernel() { echo ${running}; }`,
       'run_apt() { echo "run_apt $*"; }',
       'kernel_section() { :; }',
       'autoremove_section() { :; }',
-      'cmd_kernel_entfernen pve',
+      `cmd_kernel_entfernen ${system}`,
     ].join('\n');
-    return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${fakes}:/usr/bin:/bin`, REMOVE: remove.join(' ') } });
+    return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${fakes}:/usr/bin:/bin`, REMOVE: remove.join(' '), RUNNING: running } });
   };
 
   it('removes old kernel images and headers', () => {
@@ -355,6 +373,19 @@ describe('helper script, kernel-entfernen', () => {
     expect(r.stdout).toContain('abbruch=nein');
     expect(r.stdout).toContain('run_apt _autoremove autoremove');
     expect(r.status).toBe(0);
+  });
+
+  it('removes old Debian kernels on a Docker VM, but never the running one or the meta package', () => {
+    const running = '6.12.118+deb13-amd64';
+    const old = ['linux-image-6.12.116+deb13-amd64', 'linux-headers-6.12.116+deb13-amd64', 'linux-headers-6.12.116+deb13-common', 'linux-kbuild-6.12.116+deb13'];
+    const r = cleanup(old, 'docker', running);
+    expect(r.stdout).toContain('abbruch=nein');
+    expect(r.stdout).toContain('run_apt _autoremove autoremove');
+    for (const pkg of [`linux-image-${running}`, 'linux-image-amd64']) {
+      const blocked = cleanup([...old, pkg], 'docker', running);
+      expect(blocked.stdout).toContain('abbruch=ja');
+      expect(blocked.stdout).not.toContain('run_apt');
+    }
   });
 
   it('stops before apt when the running kernel or another package would go', () => {

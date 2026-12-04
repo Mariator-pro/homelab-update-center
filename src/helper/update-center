@@ -143,7 +143,8 @@ autoremove_packages() {
 }
 
 # old kernels to remove (spec/capabilities/kernel-cleanup.md); which kernels apt keeps decides proxmox-kernel-helper
-# (/etc/apt/apt.conf.d/76pveconf: running, the two newest, pinned)
+# on pve and PBS (/etc/apt/apt.conf.d/76pveconf: running, the two newest, pinned), Debian's apt-auto-removal on the
+# Docker VMs (/etc/apt/apt.conf.d/01autoremove-kernels: running, the two newest)
 autoremove_section() {
 	local list pkg
 	section autoremove
@@ -154,9 +155,10 @@ autoremove_section() {
 	for pkg in $list; do echo "paket=$pkg"; done
 }
 
-# only kernel images and headers may go with "kernel-entfernen"
+# only kernel images and headers may go with "kernel-entfernen" (Proxmox, and Debian with its kbuild package); never
+# the meta packages such as linux-image-amd64
 is_kernel_package() {
-	[[ $1 =~ ^(proxmox|pve)-(kernel|headers)-[0-9] ]]
+	[[ $1 =~ ^(proxmox|pve)-(kernel|headers)-[0-9] || $1 =~ ^linux-(image|headers|kbuild)-[0-9] ]]
 }
 
 cmd_pruefen() {
@@ -198,6 +200,7 @@ cmd_pruefen() {
 			dpkg-query -W -f='${Version}\n' proxmox-backup-server
 			;;
 		docker)
+			autoremove_section
 			section container
 			(cd "$DOCKER_DIR" && docker compose ps -a --format '{{.Service}}\t{{.Image}}\t{{.State}}\t{{.Status}}') || status=1
 			;;
@@ -473,14 +476,10 @@ cmd_ausfuehren() {
 	return $status
 }
 
-# removes old kernels on pve or PBS with apt-get autoremove (spec/capabilities/kernel-cleanup.md): only once the
-# newest kernel runs, only kernel packages, never the running kernel
+# removes old kernels with apt-get autoremove (spec/capabilities/kernel-cleanup.md): only once the newest kernel runs,
+# only kernel packages, never the running kernel
 cmd_kernel_entfernen() {
 	local system=$1 running newest list pkg abbruch=nein n=0 rc
-	case $system in
-		pve|pbs) ;;
-		*) fail "kernel-entfernen is only available on pve and PBS" 2 ;;
-	esac
 	section kernel-entfernen
 	vms_busy && return 1
 	if apt_busy; then
@@ -611,6 +610,9 @@ cmd_neustart() {
 cmd_einrichtung_pruefen() {
 	local system=$1 setup=/usr/local/sbin/update-center-setup
 	[ -x "$setup" ] || fail "$setup is missing; install again with setup-system" 1
+	section system
+	# the assistant compares this with the app's own copy, as after pruefen
+	echo "helper=$(sha256sum "$0" | cut -c1-16)"
 	section einrichtung
 	if [ "$system" = docker ]; then
 		"$setup" check docker "$DOCKER_DIR" "$DOCKER_USER"

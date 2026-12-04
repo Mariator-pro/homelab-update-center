@@ -27,13 +27,15 @@ export interface LastRun {
   service?: string; // container update only
   version?: string; // container update with a fixed version only
   problem?: Problem; // why it failed
+  auto?: boolean; // started by the app itself (automatic check), not by a click
 }
 
 // What the page shows per service; a service missing from the list is unknown to What's Up Docker.
-export type NewVersion =
+export type NewVersion = (
   | { kind: 'version'; to: string; link?: string } // new tag, fixed version
   | { kind: 'image'; link?: string } // same tag, new digest (Uptime Kuma on 2)
-  | { kind: 'current' };
+  | { kind: 'current' }
+) & { installedLink?: string }; // release notes of the running tag
 
 export type WudError = 'noToken' | 'unreachable' | 'refused';
 
@@ -53,6 +55,7 @@ export interface SystemView {
   running?: Command;
   updating?: string; // the service of the running container update
   rebooting?: string; // since when the system reboots; until it answers over SSH again
+  rebootingWith?: string; // a VM: the name of the pve it reboots with
   updates: Record<string, LastRun>; // last container update per service, kept across checks
   output: string[]; // of the running or last run
   lastRun?: LastRun;
@@ -94,6 +97,7 @@ export interface SetupCheckView {
   knownHost: boolean;
   checks?: SetupCheck[];
   problem?: Problem;
+  helperOutdated?: boolean; // the helper script on the system differs from the app's; an older one reports no hash
 }
 
 export type WudWatchersView = { watchers: string[] } | { error: WudError };
@@ -146,12 +150,11 @@ export function vmRestartBlocker(v: SystemView, now = new Date()): 'notHere' | '
 }
 
 // Kernel images and headers; the same rule as is_kernel_package in the helper script, which checks again.
-export const isKernelPackage = (name: string) => /^(proxmox|pve)-(kernel|headers)-[0-9]/.test(name);
+export const isKernelPackage = (name: string) => /^(proxmox|pve)-(kernel|headers)-[0-9]|^linux-(image|headers|kbuild)-[0-9]/.test(name);
 
 // Why „Alte Kernel entfernen“ is not possible now; undefined when it is. Server and page use the same rule
 // (spec/capabilities/kernel-cleanup.md).
-export function cleanupBlocker(v: SystemView): 'notHere' | 'noCheck' | 'running' | 'afterReboot' | 'listFailed' | 'nothing' | 'other' | undefined {
-  if (v.type === 'docker') return 'notHere';
+export function cleanupBlocker(v: SystemView): 'noCheck' | 'running' | 'afterReboot' | 'listFailed' | 'nothing' | 'other' | undefined {
   const check = v.check?.result;
   if (!check) return 'noCheck';
   if (check.applyRunning || check.vmRestartRunning) return 'running';
@@ -164,6 +167,21 @@ export function cleanupBlocker(v: SystemView): 'notHere' | 'noCheck' | 'running'
 
 // A dry run at most this old allows „Ausführen“ (spec/capabilities/system-update.md).
 export const PROBE_MAX_AGE_MS = 30 * 60 * 1000;
+
+// Automatic check (ADR 0026): a system is checked again once its last check, done or failed, is an hour old.
+export const CHECK_EVERY_MS = 60 * 60 * 1000;
+
+// Whether the app should check this system now on its own: not while something runs on it, not while a dry run
+// still counts, since a newer check would make it old and „Ausführen“ would ask for a new one, and not after a failed
+// run other than „Prüfen“, whose error and output stay on the page until the user acts.
+export function autoCheckDue(v: SystemView, now = Date.now()): boolean {
+  if (v.running || v.rebooting) return false;
+  if (v.lastRun && v.lastRun.command !== 'pruefen' && v.lastRun.code !== 0) return false;
+  if (freshProbe(v) && now - Date.parse(v.probe!.at) <= PROBE_MAX_AGE_MS) return false;
+  const tried = [v.check?.at, v.lastRun?.command === 'pruefen' ? v.lastRun.at : undefined].filter((x) => x !== undefined);
+  const last = tried.length ? Math.max(...tried.map((x) => Date.parse(x))) : undefined;
+  return last === undefined || now - last >= CHECK_EVERY_MS;
+}
 
 // Why „Ausführen“ is not possible now; undefined when it is. Server and page use the same rule.
 export function applyBlocker(v: SystemView, now = Date.now()): 'noCheck' | 'noProbe' | 'oldProbe' | 'blocked' | 'nothing' | 'running' | undefined {

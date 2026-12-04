@@ -1,16 +1,21 @@
 import { Button, Card } from '@heroui/react';
 import type { StateView } from '../../server/api.ts';
 import type { Page } from '../components/Sidebar.tsx';
+import { NetworkBackground } from '../components/NetworkBackground.tsx';
+import { OverviewSummary } from '../components/OverviewSummary.tsx';
 import { StatusChip } from '../components/StatusChip.tsx';
 import { checkTimes, commandLabel, summary, type useRun } from '../run.ts';
-import { containerUpdates, nextStep, systemStatus } from '../status.ts';
+import { containerUpdates, nextStep, summarize, systemStatus } from '../status.ts';
+import { toneOf } from '../tone.ts';
 import { usePrefs } from '../usePrefs.ts';
 
 export function OverviewPage({ state, run, onOpen }: { state: StateView; run: ReturnType<typeof useRun>; onOpen: (page: Page) => void }) {
   const { t } = usePrefs();
   const idle = state.systems.filter((s) => !s.running && !s.rebooting);
+  const { counts, lead } = summarize(state.systems);
   return (
     <>
+      <NetworkBackground tone={toneOf[lead]} busy={counts.running > 0} />
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold">{t.overview}</h1>
@@ -31,6 +36,7 @@ export function OverviewPage({ state, run, onOpen }: { state: StateView; run: Re
           </Card.Footer>
         </Card>
       )}
+      {state.systems.length > 0 && <OverviewSummary systems={state.systems} />}
       <div className="grid gap-4 md:grid-cols-2">
         {state.systems.map((s) => {
           const status = systemStatus(s);
@@ -48,7 +54,7 @@ export function OverviewPage({ state, run, onOpen }: { state: StateView; run: Re
                     {s.user}@{s.host}
                   </Card.Description>
                 </div>
-                <StatusChip status={status} />
+                <StatusChip status={status} rebooting={!!s.rebooting} />
               </Card.Header>
               <Card.Content className="flex flex-col gap-1 text-sm">
                 <p>{summary(t, s)}</p>

@@ -47,6 +47,7 @@ const server = await startServer({
   config,
   configError,
   licensesFile,
+  autoCheck: true,
   helperFile: join(REPO_ROOT, 'src', 'helper', 'update-center'),
   setupCommand:
     process.platform === 'win32'

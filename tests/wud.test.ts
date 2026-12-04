@@ -33,6 +33,24 @@ describe('new versions from What’s Up Docker', () => {
     expect(releaseLink({})).toBeUndefined();
   });
 
+  it('links a new tag to its own release', () => {
+    const at = (url: string, name: string, link?: string) => releaseLink({ link, image: { name, registry: { url } } }, 'v1.2.0');
+    expect(at('https://ghcr.io/v2', 'gethomepage/homepage')).toBe('https://github.com/gethomepage/homepage/releases/tag/v1.2.0');
+    expect(at('https://lscr.io/v2', 'linuxserver/sonarr')).toBe('https://github.com/linuxserver/docker-sonarr/releases/tag/v1.2.0');
+    expect(at('https://registry-1.docker.io/v2', 'louislam/uptime-kuma')).toBe('https://hub.docker.com/r/louislam/uptime-kuma/tags?name=v1.2.0');
+    expect(at('https://registry-1.docker.io/v2', 'nginx')).toBe('https://hub.docker.com/_/nginx/tags?name=v1.2.0');
+    expect(at('https://ghcr.io/v2', 'go-gitea/gitea', 'https://gitea.com/changes')).toBe('https://gitea.com/changes');
+    expect(toServices([{ name: 'npm', watcher: 'local', image: { name: 'jc21/nginx-proxy-manager', registry: { url: 'https://registry-1.docker.io/v2' }, tag: { value: 'latest' } } }])).toEqual({
+      npm: { kind: 'current', installedLink: 'https://hub.docker.com/r/jc21/nginx-proxy-manager/tags' },
+    });
+    expect(toServices([{ name: 'gitea', watcher: 'local', image: { name: 'go-gitea/gitea', registry: { url: 'https://ghcr.io/v2' }, tag: { value: '1.25.1' } } }])).toEqual({
+      gitea: { kind: 'current', installedLink: 'https://github.com/go-gitea/gitea/releases/tag/v1.25.1' },
+    });
+    expect(toServices([{ name: 'homepage', watcher: 'local', image: { name: 'gethomepage/homepage', registry: { url: 'https://ghcr.io/v2' } }, updateAvailable: true, updateKind: { kind: 'tag', remoteValue: 'v1.2.0' } }])).toEqual({
+      homepage: { kind: 'version', to: 'v1.2.0', link: 'https://github.com/gethomepage/homepage/releases/tag/v1.2.0', installedLink: 'https://github.com/gethomepage/homepage/releases' },
+    });
+  });
+
   it('says so without a token, without asking', async () => {
     expect(await wudClient(undefined, 'http://127.0.0.1:1')('local')).toEqual({ error: 'noToken' });
   });

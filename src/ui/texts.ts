@@ -94,6 +94,8 @@ const en = {
     readyWarn: (n: number) => `Ready, ${plural(n, 'note', 'notes')}`,
     openPoints: (n: number) => `${plural(n, 'point', 'points')} open`,
     unchanged: 'Unchanged, no check needed',
+    helperOld: 'Differs from the app’s. Run the command above to install it again, then select “Check again”.',
+    helperSame: 'The helper script on the system is the same as the app’s.',
     oldHelper: 'The helper script on this system is too old for this check. Run the command above, then select “Check again”.',
     unknownHost: 'The app doesn’t know the host key of this system yet. Run the command above first and confirm the key there.',
     unreachableMac: 'If the command worked in the terminal, macOS may be keeping the app off the local network. Allow it in System Settings, Privacy & Security, Local Network.',
@@ -101,6 +103,7 @@ const en = {
     done: (n: number) => `${plural(n, 'point', 'points')} met`,
     need: { required: 'Required', recommended: 'Recommended', info: 'Info' } as Record<string, string>,
     checks: {
+      helper: 'Helper script',
       sudo: 'sudo',
       'login-shell': 'Login shell is bash',
       'authorized-keys': 'authorized_keys',
@@ -144,8 +147,25 @@ const en = {
     replaceTitle: 'Replace the unreadable systems.json?',
     replaceText: 'The systems from the assistant replace it. The old file stays as systems.json.bak in case you need something from it.',
     replace: 'Replace',
+    guide: 'Guide',
+    guideHint: 'Setup guide for this step (opens in the browser)',
   },
   overviewIntro: 'Updates for all your systems in one place.',
+  // the summary at the top of the overview: headline by the leading status, then one line below
+  summaryHead: {
+    error: (n: number) => `${plural(n, 'system has', 'systems have')} an error`,
+    running: (n: number) => `${plural(n, 'system is', 'systems are')} running`,
+    updates: (n: number) => `${plural(n, 'system has', 'systems have')} updates`,
+    reboot: (n: number) => `${plural(n, 'system has', 'systems have')} a reboot pending`,
+    todo: (n: number) => `${plural(n, 'system needs', 'systems need')} you`,
+    none: (n: number) => `${plural(n, 'system', 'systems')} not checked yet`,
+    ok: () => 'Everything is up to date',
+  },
+  summaryOthersOk: (n: number) => (n === 1 ? 'The other one is up to date.' : `The other ${n} are up to date.`),
+  summaryCheckedAt: (n: number, at: string) => (n === 1 ? `Checked at ${at}.` : `All checked at ${at}.`),
+  summaryCheckedBetween: (from: string, to: string) => `All checked between ${from} and ${to}.`,
+  summaryUnchecked: (n: number) => `${plural(n, 'system', 'systems')} not checked yet.`,
+  summaryNoneHint: 'Select “Check all” to see open updates.',
   offline: 'No connection to the app',
   offlineText: 'Start it again, as an app or in the terminal with “npm start”.',
   openLogs: 'Open logs',
@@ -197,6 +217,8 @@ const en = {
   apply: 'Apply',
   reboot: 'Reboot',
   rebooting: 'Rebooting …',
+  rebootingWith: (pve: string) => `Rebooting with ${pve} …`,
+  rebootingShort: 'Rebooting',
   rebootBlocker: {
     afterApply: 'Needed once the update with the new kernel is applied.',
     notRebootable: 'This system reboots on its own after updates.',
@@ -224,13 +246,12 @@ const en = {
   cleanup: 'Remove old kernels',
   cleaning: 'Removing old kernels …',
   cleanupBlocker: {
-    notHere: 'The app removes old kernels only on pve and PBS.',
     noCheck: 'Select “Check” first.',
     running: 'A system update is still running on the system. Select “Check” later.',
     afterReboot: 'Only possible once the new kernel runs. Reboot first.',
     listFailed: 'The dry run of apt autoremove failed. The details are in the output of “Check”.',
     nothing: 'There are no old kernels to remove.',
-    other: 'Blocked: apt autoremove would also remove packages other than kernels. Look at the list yourself (Proxmox updates guide, step 3).',
+    other: 'Blocked: apt autoremove would also remove packages other than kernels. Look at the list on the system yourself (apt-get -s autoremove).',
   } as Record<string, string>,
   cleanupHint: (n: number) => `Removes ${plural(n, 'package', 'packages')}. The running and the previous kernel stay.`,
   cleanupConfirmTitle: (name: string) => `Remove old kernels on ${name}?`,
@@ -249,14 +270,17 @@ const en = {
   } as Record<string, string>,
   applyConfirmTitle: (name: string) => `Apply updates on ${name} now?`,
   applyConfirmText: (install: number, remove: number) =>
-    `Installs ${plural(install, 'package', 'packages')} and removes ${plural(remove, 'package', 'packages')}. Configuration files you changed stay; the new version is saved next to them.`,
+    `Installs ${plural(install, 'package', 'packages')} and removes ${plural(remove, 'package', 'packages')}. The update doesn't overwrite settings you changed in configuration files.`,
   rebootAfter: 'A reboot is needed after the update. Start it here with “Reboot”.',
   rebootAfterSelf: 'A reboot is needed after the update. The VM reboots on its own after the automatic updates.',
   qemuAfter: 'A VM only gets the new QEMU after its restart. After the update, restart the VMs here with “Restart VMs”.',
   applyTitle: 'Last system update',
-  applyAt: (at: string) => `Applied at ${at}`,
-  applyOk: 'Updates applied.',
-  applyFailedShort: 'Updates not fully applied.',
+  applyOk: 'Succeeded',
+  applyFailedShort: 'Not fully applied',
+  result: 'Result',
+  when: 'Time',
+  copyPath: 'Copy path',
+  copied: 'Copied',
   configFiles: 'New configuration files to look at (your version stayed)',
   noConfigFiles: 'No new configuration files.',
   // one line per check of the helper script (section nachher): text when ok, text when not
@@ -268,15 +292,10 @@ const en = {
     'proxmox-backup': ['Service proxmox-backup runs', "Service proxmox-backup doesn't run"],
     'proxmox-backup-proxy': ['Service proxmox-backup-proxy runs', "Service proxmox-backup-proxy doesn't run"],
   } as Record<string, [string, string]>,
-  aptLog: (log: string) => `apt log on the system: ${log}`,
+  aptLogLabel: 'apt log',
   stillRunning:
     'A system update is running on this system that the app no longer follows (for example after a lost connection). Select “Check” in a few minutes.',
-  lastApplyOnSystem: (exit?: string): string =>
-    exit === '0'
-      ? 'The last system update on the system went through.'
-      : exit
-        ? `The last system update on the system ended with exit code ${exit}.`
-        : 'The last system update on the system has no end in its log.',
+  lastApplyResult: (exit?: string): string => (exit === '0' ? 'Succeeded' : exit ? `Failed (exit code ${exit})` : 'No end in the log'),
   updating: (service = '') => `Updating ${service} …`,
   noUpdate: 'No update is known for this service. Select “Check”.',
   probing: 'Running dry run …',
@@ -286,6 +305,9 @@ const en = {
 
   updates: (n: number): string => (n === 0 ? 'No open updates' : `${plural(n, 'open update', 'open updates')}`),
   noUpdates: 'All packages are up to date.',
+  allUpToDate: 'All packages are up to date',
+  allUpToDateHint: 'Dry run and Apply show up as soon as updates are open.',
+  containersOpenHint: (n: number) => (n === 1 ? '1 container has an update, see below.' : `${n} containers have updates, see below.`),
   listOld: "The package list couldn't be refreshed. It may be out of date.",
   pkg: 'Package',
   installed: 'Installed',
@@ -293,8 +315,9 @@ const en = {
 
   kernel: 'Kernel',
   kernelInstalled: 'Newest installed kernel',
-  rebootPending: 'Reboot pending',
-  noReboot: 'No reboot pending',
+  rebootLabel: 'Reboot',
+  rebootPendingShort: 'Pending',
+  rebootNotNeeded: 'Not needed',
   version: { pve: 'Proxmox VE', pbs: 'Proxmox Backup Server' } as Record<string, string>,
   checkedAt: (at: string) => `Checked at ${at}`,
 
@@ -319,13 +342,19 @@ const en = {
   summaryUpdates: (packages: number, containers: number) =>
     `${[packages && plural(packages, 'package', 'packages'), containers && plural(containers, 'container update', 'container updates')].filter(Boolean).join(' and ')} open.`,
   summaryReboot: 'A new kernel is installed and only runs after a reboot.',
+  kernelPending: (installed: string, running: string) => `${installed} is installed, ${running} is still running.`,
+  vmsRestartToo: (n: number) => `${plural(n, 'running VM restarts', 'running VMs restart')} with the host.`,
   summaryRebootSelf: 'A new kernel is installed. The VM reboots on its own after the automatic updates.',
+  summaryRebootOther: 'An update needs a reboot to take effect.',
+  summaryRebootOtherSelf: 'An update needs a reboot to take effect. The VM reboots on its own after the automatic updates.',
   errorReason: {
     blocked: 'The update would remove an important package and is blocked.',
     afterCheck: 'The check after the system update shows a problem.',
     lastApply: 'The last system update on the system ended with an error.',
   } as Record<string, string>,
   containerDown: (name: string) => `The container ${name} isn't running.`,
+  // the state of a VM from qm list, which only knows running and stopped; anything else is shown as it comes
+  vmState: { stopped: 'Stopped' } as Record<string, string>,
   vmDown: (name: string) => `The VM ${name} isn't running.`,
   nextStep: (step: string) => `Next step: “${step}”.`,
 
@@ -336,7 +365,7 @@ const en = {
     probe: 'Shows what would change, without installing anything.',
     ausfuehren: 'Installs exactly what the dry run shows.',
     neustart: 'Reboots the system.',
-    'kernel-entfernen': 'Removes kernels Proxmox no longer needs.',
+    'kernel-entfernen': 'Removes kernels the system no longer needs.',
     'vms-neustarten': 'Restarts the VMs with the new QEMU.',
   } as Record<string, string>,
   rebootHintPve: 'Reboots the host and its VMs.',
@@ -351,6 +380,11 @@ const en = {
   packagesTitle: 'Packages',
   action: 'Action',
   newVersionLabel: 'New version',
+  newMajor: 'New major version',
+  majorConfirmTitle: (service: string, to: string) => `Update ${service} to ${to}?`,
+  majorConfirmText: (from: string, to: string) =>
+    `This is a new major version (${from} → ${to}). It may need changes before the update, for example to the data of a database. Read the release notes before you update.`,
+  majorReleaseNotes: (to: string) => `Release notes for ${to}`,
   probeLines: 'Lines of the dry run',
   rowStatus: { stopped: 'Not running', ok: 'Up to date', unknown: 'Unknown' } as Record<string, string>,
 
@@ -414,12 +448,14 @@ const en = {
       "A VM didn't shut down or didn't start again, so the others weren't restarted. Check in the Proxmox interface that all VMs are running.",
     vmRestartRefused: "The restart of the VMs didn't start, all VMs keep running. The error message says why.",
     cleanupBlocked:
-      'apt autoremove would remove more than old kernels, or the running kernel. Nothing was removed. Look at the list yourself (Proxmox updates guide, step 3).',
+      'apt autoremove would remove more than old kernels, or the running kernel. Nothing was removed. Look at the list on the system yourself (apt-get -s autoremove).',
     cleanupNotYet: "The newest kernel isn't running yet, nothing was removed. Reboot the system first.",
     cleanupFailed: 'apt ended with an error while removing the old kernels. Look at the output before you try again.',
     rebootRefused: "The reboot didn't start, the system keeps running. The error message says why.",
     rebootTimeout:
       "15 minutes after the reboot, the system still can't be reached by SSH. Check in the Proxmox interface, for pve at the host's screen (Proxmox updates guide, “If something goes wrong”).",
+    vmNotBack:
+      "15 minutes after Proxmox VE rebooted, the VM can't be reached by SSH. Most likely it didn't start again: start it in the Proxmox interface and turn on “Start at boot” in its options.",
     updateNotRunning: "The update went through, but the container isn't running afterwards. For help, see “If something goes wrong” in the Docker updates guide.",
     other: 'The run failed. The details are in the output.',
   } as Record<string, string>,

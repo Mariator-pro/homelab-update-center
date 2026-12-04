@@ -49,7 +49,7 @@ export interface CheckResult {
   containers?: Container[]; // Docker VMs only
   vms?: { id: string; name: string; status: string; oldQemu: boolean }[]; // pve only, from qm list; oldQemu: runs the replaced QEMU binary
   vmRestartRunning: boolean; // a restart of the VMs runs on pve
-  autoremove?: { packages: string[]; failed: boolean }; // what apt-get autoremove would remove, pve and PBS only
+  autoremove?: { packages: string[]; failed: boolean }; // what apt-get autoremove would remove
   applyRunning: boolean; // a system update still runs on the system (e.g. after the SSH connection dropped)
   lastApply?: { log: string; exit?: string }; // log file on the system and exit code of apt-get
 }
@@ -169,6 +169,7 @@ export type ProblemKind =
   | 'vmRestartRefused' // the helper script did not start the restart (update running, night jobs of PBS)
   | 'rebootRefused' // the helper script did not plan the reboot (update running, night jobs of PBS)
   | 'rebootTimeout' // the system did not come back over SSH in time
+  | 'vmNotBack' // a VM did not answer after its pve rebooted, most likely it did not start
   | 'other';
 
 // One point of the check list of update-center-setup (einrichtung-pruefen): "check=ID status=… need=… fix=… msg=…".

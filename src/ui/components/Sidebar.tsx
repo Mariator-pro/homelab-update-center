@@ -104,7 +104,7 @@ export function Sidebar({ state, page, onNavigate, onAppUpdate }: { state?: Stat
                     label={s.name}
                     short={s.short ?? s.name}
                     mark={(className) => <StatusMark s={s} className={className} />}
-                    note={status === 'ok' || status === 'none' ? undefined : t.status[status]}
+                    note={status === 'ok' || status === 'none' ? undefined : s.rebooting ? t.rebootingShort : t.status[status]}
                     onPress={() => onNavigate(s.id)}
                   />
                 );

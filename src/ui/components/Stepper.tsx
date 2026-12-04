@@ -6,7 +6,8 @@
 // - complete: filled accent circle, the tick draws itself
 // A step can be selected when onStepChange is given and canGo allows it; hovering then tints an inactive circle like
 // an outline button and brings the title to full colour.
-import { Button } from '@heroui/react';
+import { Button, Spinner } from '@heroui/react';
+import { usePrefs } from '../usePrefs.ts';
 
 export type StepStatus = 'inactive' | 'active' | 'complete';
 
@@ -17,6 +18,28 @@ const INDICATOR: Record<StepStatus, string> = {
   active: 'border-accent text-accent',
   complete: 'border-transparent bg-accent text-accent-foreground',
 };
+
+// The circle of a step: its number, or the tick of a complete step, which draws itself (dash offset from the full
+// length 23 to 0). Also used by the step bar of a system (StepBar.tsx), where a running step shows a spinner.
+export function StepIndicator({ status, n, running = false }: { status: StepStatus; n: number; running?: boolean }) {
+  const { t } = usePrefs();
+  return (
+    <span
+      className={`relative grid size-7 shrink-0 place-items-center rounded-full border text-xs font-medium tabular-nums transition-colors duration-200 ease-out ${INDICATOR[status]}`}
+    >
+      {running ? (
+        // read out in the language of the page, not the spinner's own English „Loading“
+        <Spinner size="sm" aria-label={t.status.running} />
+      ) : status === 'complete' ? (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-[60%]">
+          <path d="M4 12.5 9 17.5 20 6.5" className="[stroke-dasharray:23] motion-safe:animate-[stepper-tick_150ms_linear_15ms_backwards]" />
+        </svg>
+      ) : (
+        n
+      )}
+    </span>
+  );
+}
 
 export function Stepper({
   steps,
@@ -48,18 +71,7 @@ export function Stepper({
               data-clickable={clickable || undefined}
               className="group h-auto max-w-full min-w-0 flex-col items-center gap-2 rounded-lg p-0 font-normal hover:bg-transparent data-[disabled=true]:cursor-default data-[disabled=true]:opacity-100 data-[pressed=true]:scale-100"
             >
-              <span
-                className={`relative grid size-7 shrink-0 place-items-center rounded-full border text-xs font-medium tabular-nums transition-colors duration-200 ease-out ${INDICATOR[status]}`}
-              >
-                {status === 'complete' ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-[60%]">
-                    {/* draws itself: dash offset from the full length (23) to 0 */}
-                    <path d="M4 12.5 9 17.5 20 6.5" className="[stroke-dasharray:23] motion-safe:animate-[stepper-tick_150ms_linear_15ms_backwards]" />
-                  </svg>
-                ) : (
-                  n + 1
-                )}
-              </span>
+              <StepIndicator status={status} n={n + 1} />
               <span
                 className={`text-center text-sm font-medium whitespace-normal transition-colors duration-200 ease-out ${
                   status === 'inactive' ? 'text-muted group-data-[clickable=true]:group-hover:text-foreground' : 'text-foreground'

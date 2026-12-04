@@ -201,7 +201,7 @@ describe('runs', () => {
     expect((await run({ system: 'pve', command: 'herunterfahren' })).status).toBe(400);
   });
 
-  it('runs pruefen, keeps the result and writes a run log', async () => {
+  it('runs pruefen and keeps the result, without a run log', async () => {
     expect((await run({ system: 'pve', command: 'pruefen' })).status).toBe(200);
     let s: StateView['systems'][number] | undefined;
     for (let i = 0; i < 50 && !s?.lastRun; i++) {
@@ -209,11 +209,33 @@ describe('runs', () => {
       s = (JSON.parse((await call(`${server.url}/api/state`, { headers: { [TOKEN_HEADER]: server.token } })).text) as StateView).systems[0];
     }
     expect(s?.check?.result.listUpdated).toBe(true);
-    expect(s?.lastRun?.log).toMatch(/^\d{4}-\d{2}-\d{2}_\d{4}_pve\.md$/);
-    const logs = await readdir(p.logs);
-    expect(logs).toEqual([s?.lastRun?.log]);
-    expect(await readFile(join(p.logs, logs[0]), 'utf8')).toContain('# pruefen on pve');
+    expect(s?.lastRun?.log).toBeUndefined();
+    expect(await readdir(p.logs).catch(() => [])).toEqual([]);
   });
+  it('checks every system on its own right after the start and marks it as automatic (ADR 0026)', async () => {
+    const checked: string[] = [];
+    const other = await startServer({
+      paths: p,
+      config: CONFIG,
+      readWudToken: noToken,
+      port: 0,
+      autoCheck: true,
+      run: async (s, command, onLine) => {
+        checked.push(`${(s as { id: string }).id} ${command}`);
+        return fakeRun(s, command, onLine);
+      },
+    });
+    try {
+      const state = async () => JSON.parse((await call(`${other.url}/api/state`, { headers: { [TOKEN_HEADER]: other.token } })).text) as StateView;
+      for (let i = 0; i < 50 && (await state()).systems.some((x) => !x.check); i++) await new Promise((r) => setTimeout(r, 20));
+      const systems = (await state()).systems;
+      expect(checked.sort()).toEqual(systems.map((x) => `${x.id} pruefen`).sort());
+      expect(systems.every((x) => x.check && x.lastRun?.auto)).toBe(true);
+    } finally {
+      await other.close();
+    }
+  });
+
   it('asks What’s Up Docker on a Docker VM only, per watcher, and never hands the page a token', async () => {
     const asked: string[] = [];
     const other = await startServer({
@@ -437,7 +459,7 @@ describe('runs', () => {
       list = 'paket=proxmox-kernel-7.0.14-28-pve-signed';
       await post({ system: 'pve', command: 'pruefen' });
       await settle(2);
-      expect((await post({ system: 'docker1', command: 'kernel-entfernen' })).status).toBe(409); // not on a Docker VM
+      expect((await post({ system: 'docker1', command: 'kernel-entfernen' })).status).toBe(409); // not checked yet
       expect((await post({ system: 'pve', command: 'kernel-entfernen' })).status).toBe(200);
       await settle(4);
       expect(requests).toEqual(['pruefen', 'pruefen', 'kernel-entfernen', 'pruefen']);
@@ -474,7 +496,7 @@ describe('runs', () => {
       waitForHost: async (host) => {
         waited.push(host);
         await gate;
-        return true;
+        return !['192.0.2.23', '192.0.2.33'].includes(host); // both Docker VMs do not come back
       },
     });
     const post = (body: unknown) => call(`${other.url}/api/run`, { method: 'POST', headers: { [TOKEN_HEADER]: other.token, 'Content-Type': 'application/json' }, body });
@@ -490,10 +512,18 @@ describe('runs', () => {
       expect((await post({ system: 'pve', command: 'neustart' })).status).toBe(200);
       await until(async () => !!(await state()).systems.find((s) => s.id === 'onpve')?.rebooting);
       expect((await state()).systems.filter((s) => s.rebooting).map((s) => s.id)).toEqual(['pve', 'onpve']);
+      // the VM says which pve it reboots with, pve itself not
+      expect((await state()).systems.filter((s) => s.rebootingWith).map((s) => [s.id, s.rebootingWith])).toEqual([['onpve', 'pve']]);
       expect((await post({ system: 'onpve2', command: 'neustart' })).status).toBe(200);
       gone();
       await until(async () => (await state()).systems.every((s) => !s.running && !s.rebooting));
       expect(waited.sort()).toEqual(['192.0.2.21', '192.0.2.23', '192.0.2.33']);
+      // not back: the VM of the rebooted pve most likely did not start, the Docker VM rebooted on its own did not come back
+      const problems = (await state()).systems.map((s) => [s.id, s.lastRun?.problem?.kind, s.rebootingWith]);
+      expect(problems.filter(([id]) => id === 'onpve' || id === 'onpve2')).toEqual([
+        ['onpve', 'vmNotBack', undefined],
+        ['onpve2', 'rebootTimeout', undefined],
+      ]);
     } finally {
       await other.close();
     }
@@ -510,8 +540,12 @@ describe('runs', () => {
       readWudToken: noToken,
       port: 0,
       helperFile,
-      run: async (_s, _r, onLine) => {
-        const output = `== system ==\nhelper=${reported}\n== kernel ==\nlaufend=1\ninstalliert=1\nneustart=nein`;
+      knownHost: async () => true,
+      run: async (_s, request, onLine) => {
+        const output =
+          request === 'einrichtung-pruefen'
+            ? `== system ==\nhelper=${reported}\n== einrichtung ==\ncheck=sudo status=ok need=required fix=none msg=ok`
+            : `== system ==\nhelper=${reported}\n== kernel ==\nlaufend=1\ninstalliert=1\nneustart=nein`;
         output.split('\n').forEach(onLine);
         return { code: 0, output };
       },
@@ -527,6 +561,11 @@ describe('runs', () => {
       expect(await check()).toBe(false);
       reported = 'ffffffffffffffff';
       expect(await check()).toBe(true);
+      // the check in the assistant, once the helper script is installed again, clears the note on the overview
+      reported = own;
+      const pve = { id: 'pve', name: 'Proxmox VE', type: 'pve', host: '192.0.2.21', user: 'root' };
+      await call(`${other.url}/api/setup/check`, { method: 'POST', headers: { [TOKEN_HEADER]: other.token, 'Content-Type': 'application/json' }, body: { system: pve } });
+      expect((await state()).systems[0].helperOutdated).toBe(false);
     } finally {
       await other.close();
     }
@@ -534,14 +573,18 @@ describe('runs', () => {
 
   it('checks a system for the assistant: host key first, then the check list with the app key', async () => {
     const asked: string[] = [];
+    const helperFile = join(dir, 'update-center');
+    await writeFile(helperFile, '#!/bin/bash\n');
+    let helperLine = '';
     const other = await startServer({
       paths: p,
       port: 0,
+      helperFile,
       keyFile: join(dir, 'no-key'),
       knownHost: async (host) => host === '192.0.2.23',
       run: async (sys, request) => {
         asked.push(`${request} ${sys.user}@${sys.host}`);
-        return { code: 1, output: '== einrichtung ==\ncheck=docker-group status=fail need=required fix=auto msg=anna is not in the group docker\ncheck=login-shell status=ok need=required fix=auto msg=bash' };
+        return { code: 1, output: helperLine + '== einrichtung ==\ncheck=docker-group status=fail need=required fix=auto msg=anna is not in the group docker\ncheck=login-shell status=ok need=required fix=auto msg=bash' };
       },
     });
     const post = (path: string, body: unknown) => call(`${other.url}${path}`, { method: 'POST', headers: { [TOKEN_HEADER]: other.token, 'Content-Type': 'application/json' }, body });
@@ -554,6 +597,11 @@ describe('runs', () => {
       const res = JSON.parse((await post('/api/setup/check', { system: docker })).text) as SetupCheckView;
       expect(res.checks?.map((c) => `${c.id} ${c.status}`)).toEqual(['docker-group fail', 'login-shell ok']);
       expect(asked).toEqual(['einrichtung-pruefen anna@192.0.2.23']);
+      expect(res.helperOutdated).toBe(true); // an older helper script reports no hash
+      helperLine = `== system ==\nhelper=${createHash('sha256').update('#!/bin/bash\n').digest('hex').slice(0, 16)}\n`;
+      expect((JSON.parse((await post('/api/setup/check', { system: docker })).text) as SetupCheckView).helperOutdated).toBeUndefined();
+      helperLine = '== system ==\nhelper=ffffffffffffffff\n';
+      expect((JSON.parse((await post('/api/setup/check', { system: docker })).text) as SetupCheckView).helperOutdated).toBe(true);
       expect((await post('/api/setup/check', { system: { ...docker, host: '-oProxyCommand=x' } })).status).toBe(400);
       expect((await post('/api/setup/wud', { url: 'http://wud.example.org' })).status).toBe(400);
     } finally {

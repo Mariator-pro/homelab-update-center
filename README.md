@@ -24,8 +24,11 @@ Desktop app for macOS and Windows, in English and German (English by default, Ge
 - Shows one card per system listed in `systems.json` (Proxmox hosts, a Proxmox Backup Server, Docker VMs) with open packages, kernel state and, on the Docker VMs, new container versions from What's Up Docker, each with a link to its release notes (from the label `wud.link.changelog`, else derived from the image on GHCR, lscr.io or Docker Hub).
 - Updates system packages with `apt`, always showing a dry run first.
 - Updates single containers one service at a time.
-- Offers a reboot of the Proxmox host or the Backup Server when a new kernel is installed.
-- Writes a Markdown log for every run.
+- Offers a reboot of the Proxmox host, the Backup Server, or a Docker VM marked `"rebootable": true`, when a new kernel is installed. After a reboot of the Proxmox host it waits for its VMs to answer again and checks them.
+- Removes old kernels once the new one runs, on Proxmox and on the Docker VMs.
+- Restarts the VMs that still run with the old QEMU after a Proxmox update.
+- Checks every system on its own when it starts and again every hour.
+- Writes a Markdown log for every run that changes something.
 
 It runs only on your own Mac or Windows PC, bound to `localhost`, and reaches the systems over SSH with a key of its own that may start nothing but the helper script there.
 
@@ -52,66 +55,27 @@ On start the app looks for a newer release and shows it at the top left:
 - **Windows (portable)**: "Download" opens the release page; unzip the new version and delete the old folder.
 - **macOS**: "Download" opens the release page. Install the new version like the first one, including "Open Anyway" in System Settings; the app replaces the old one in Applications. macOS accepts an in-place update only for apps signed with an Apple certificate, which this one is not.
 
+When a new version also brings a new helper script, the card of each system says “The helper script on this system differs from the app’s”, and the system’s page shows the command to install it again.
+
 ## 🛠️ Set up
 
 The first start opens the assistant. It walks you through the app key, your systems, setting up and checking each one and What's Up Docker, and saves nothing before “Done”. Later, open it with “Manage systems” in Settings.
 
+Every step, what to run in the terminal (on the Mac and on Windows), what to do when a check fails and how to write `systems.json` by hand: [Setup guide](docs/setup-guide.md). “Guide” at the top right of the assistant opens it at the step you are on.
+
 ![The assistant: the systems the app looks after](docs/screenshots/setup.png)
-
-### App key
-
-The app reaches every system with a key of its own. Make it once, with a passphrase, and let the computer keep the passphrase:
-
-```
-ssh-keygen -t ed25519 -f ~/.ssh/update-center
-ssh-add --apple-use-keychain ~/.ssh/update-center      # Mac; on Windows see below
-```
-
-### Each system
-
-Every system needs the helper script, which is the only thing the app key may start there. The assistant shows the `setup-system` command for each system; run it in the terminal. It copies the helper script and the app key over `ssh` and `scp`; passwords, `sudo` and the question about the host key stay in the terminal. It first lists what the system still needs and stops while a required point is open. All commands: [command line](docs/command-line.md).
-
-When a system shows that its helper script differs from the app's, its page shows the command to install it again.
-
-### On Windows
-
-Before setting up the first system, once:
-
-1. Turn on the `ssh-agent` service of Windows, in PowerShell as administrator: `Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent`
-2. Load the app key with its passphrase, as your own user: `C:\Windows\System32\OpenSSH\ssh-add.exe $HOME\.ssh\update-center`. Windows OpenSSH refuses a key that other users may read; a key copied from another computer may need `icacls $HOME\.ssh\update-center /inheritance:r /grant:r "${env:USERNAME}:F"` first. The agent keeps it across restarts. The `ssh` of Git Bash does not use this agent; the app always calls the one in `C:\Windows\System32\OpenSSH`.
-3. Store the read-only token for What's Up Docker with the command the assistant shows (`npm run wud-token` in the repo). It goes encrypted for your Windows user to `%LOCALAPPDATA%\Homelab Update Center\wud-token.dpapi`.
-
-### By hand
-
-The assistant writes `systems.json` in the data folder (see [Your data](#-your-data)). You can also write it by hand and start the app again. Example:
-
-```json
-{
-  "wud": { "url": "https://wud.example.org" },
-  "pbsNight": { "from": "03:30", "to": "04:30" },
-  "systems": [
-    { "id": "pve", "name": "Proxmox VE", "short": "PVE", "type": "pve", "host": "192.0.2.21", "user": "root" },
-    { "id": "pbs", "name": "Proxmox PBS", "short": "PBS", "type": "pbs", "host": "192.0.2.25", "user": "root", "pve": "pve", "vmid": "103" },
-    { "id": "docker1", "name": "VM 101 docker1", "short": "VM 101", "type": "docker", "host": "192.0.2.23", "user": "anna", "pve": "pve", "vmid": "101", "watcher": "local" }
-  ]
-}
-```
-
-- `type` is `pve`, `pbs` or `docker`. `user` is `root` on Proxmox and the Docker user on a Docker VM.
-- A system that runs as a VM names its host in `pve` and its `vmid`. After a reboot of a pve the app waits only for these.
-- `watcher` is the watcher of What's Up Docker for a Docker VM; it needs `wud.url`. Without `wud` the app shows no new container versions.
-- `pbsNight` is when the backup and night jobs run: no reboot of PBS and no restart of its VM in between. Leave it out for no lock.
-- `"rebootable": true` lets the app reboot a Docker VM; without it the VM is expected to reboot on its own after `unattended-upgrades`.
 
 ## ✨ Usage
 
 Open Homelab Update Center from Applications, Launchpad or Spotlight (on Windows from the Start menu).
 
-1. Select “Check” on a card to see open updates, the kernel and, on the Docker VMs, the containers.
+1. The app checks every system on its own; select “Check” on a card for a fresh result. It shows open updates, the kernel and, on the Docker VMs, the containers.
 2. Select “Dry run” to see what an update would install or remove, without changing anything. Then select “Changes” next to it to read the changelogs of the packages, important ones first.
 3. Select “Apply” to install the updates; the app checks the system afterwards.
-4. On a Docker VM, select “Update” next to a service to update that one container.
-5. On the Proxmox host or the Backup Server, select “Reboot” once a new kernel is installed.
+4. On a Docker VM, select “Update” next to a service to update that one container. For a new major version the app asks first and links to its release notes.
+5. Select “Reboot” once a new kernel is installed.
+6. After the reboot, select “Remove old kernels” to free the space of the kernels no longer needed. The running and the previous kernel stay.
+7. On the Proxmox host, select “Restart VMs” when VMs still run with the old QEMU.
 
 ![A Proxmox host after the dry run: the packages it would install and the steps](docs/screenshots/system.png)
 
@@ -131,7 +95,6 @@ The switch at the bottom of the sidebar sets the theme: light, dark or system. S
 - What's Up Docker only with a read-only token; no login with user and password.
 - macOS and Windows (x64) only, no Linux.
 - The app is not signed with an Apple or Microsoft certificate: macOS and Windows warn on first start, and on macOS the app can't update itself.
-- The check list of a system comes in English from the system; the app translates only the names of its points.
 
 ## 💾 Your data
 

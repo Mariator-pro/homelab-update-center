@@ -1,7 +1,7 @@
 // One status per system and per row, and the next step (spec/capabilities/status-and-steps.md). No texts here:
 // the page maps the keys to texts.ts.
 import type { Container } from '../core/parse.ts';
-import { applyBlocker, cleanupBlocker, freshProbe, oldQemuVms, rebootable, rebootBlocker, vmRestartBlocker, type SystemView } from '../server/api.ts';
+import { applyBlocker, cleanupBlocker, freshProbe, oldQemuVms, rebootable, rebootBlocker, vmRestartBlocker, type NewVersion, type SystemView } from '../server/api.ts';
 
 // Colours: none grey, ok green, updates and reboot yellow, running blue, error red.
 export type Status = 'none' | 'ok' | 'updates' | 'reboot' | 'running' | 'error';
@@ -63,8 +63,9 @@ export function nextStep(s: SystemView): Step | undefined {
   return undefined;
 }
 
-// One entry per step of the step bar. done: went through for the current state; next: the main button;
-// ready: possible, not due; off: not possible now, `reason` says why (keys of texts.ts).
+// One entry per step of the step bar. done: went through for the current state, or with `reason` „nothing“ not needed
+// since the check found no open package; next: the main button; ready: possible, not due; off: not possible now,
+// `reason` says why (keys of texts.ts).
 export interface StepView {
   step: Step;
   state: 'done' | 'next' | 'ready' | 'off';
@@ -79,11 +80,14 @@ export function steps(s: SystemView): StepView[] {
   const out: StepView[] = [mark('pruefen', !!check)];
 
   if (!check) out.push({ step: 'probe', state: 'off', reason: 'noCheck' });
-  else if (check.packages.length === 0) out.push({ step: 'probe', state: 'off', reason: 'nothing' });
+  // nothing open with a fresh package list: nothing to do here, so the step counts as done and the line runs on to the
+  // step that is due; with an old list it may only look like nothing, so it stays grey
+  else if (check.packages.length === 0) out.push({ step: 'probe', state: check.listUpdated ? 'done' : 'off', reason: 'nothing' });
   else out.push(mark('probe', freshProbe(s)));
 
   const blocker = applyBlocker(s);
   if (applyDone(s) && (!check || check.packages.length === 0)) out.push({ step: 'ausfuehren', state: 'done' });
+  else if (check && check.packages.length === 0) out.push({ step: 'ausfuehren', state: check.listUpdated ? 'done' : 'off', reason: 'nothing' });
   else if (blocker) out.push({ step: 'ausfuehren', state: 'off', reason: blocker });
   else out.push(mark('ausfuehren', false));
 
@@ -101,13 +105,33 @@ export function steps(s: SystemView): StepView[] {
     else out.push(mark('vms-neustarten', false));
   }
 
-  // old kernels only where apt would remove some (pve and PBS); before the reboot it says why it has to wait
-  if (s.type !== 'docker' && check?.autoremove?.packages.length) {
+  // old kernels only where apt would remove some; before the reboot it says why it has to wait
+  if (check?.autoremove?.packages.length) {
     const cb = cleanupBlocker(s);
     if (cb) out.push({ step: 'kernel-entfernen', state: 'off', reason: cb });
     else out.push(mark('kernel-entfernen', false));
   }
   return out;
+}
+
+// The first number of a version tag ("18.7", "v2.1.0", "26.10.28" → 18, 2, 26); none for "latest", "2" or "alpine".
+const major = (tag: string) => /^v?(\d+)[.\-_]/.exec(tag)?.[1];
+
+// The tag of an image ("docker.io/library/postgres:18.7" → "18.7"); none without one, also past a registry port.
+export const imageTag = (image: string) => {
+  const last = (image.split('/').pop() ?? image).split('@')[0];
+  return last.includes(':') ? last.slice(last.lastIndexOf(':') + 1) : undefined;
+};
+
+// A new fixed version whose first number differs from the running one (18.7 → 19.0): it may need changes before the
+// update, like a database, so the page asks first (spec/capabilities/container-update.md). A tag like "2" or "latest"
+// has no number to compare and never counts.
+export function majorUpdate(image: string, v?: NewVersion): boolean {
+  if (v?.kind !== 'version') return false;
+  const from = imageTag(image);
+  const a = from && major(from);
+  const b = major(v.to);
+  return !!a && !!b && a !== b;
 }
 
 // The state of one container row: a failed update stays until the next update of that service.
@@ -119,4 +143,22 @@ export function containerStatus(s: SystemView, c: Container): RowStatus {
   const v = s.versions?.services?.[c.service];
   if (!v) return 'unknown';
   return v.kind === 'current' ? 'ok' : 'updates';
+}
+
+// The summary at the top of the overview: how many systems are in each status, the one that leads the headline
+// (error, then running, then something to do, then not checked, else up to date) and the span of the checks.
+export interface Summary {
+  counts: Record<Status, number>;
+  lead: Status;
+  firstCheck?: string;
+  lastCheck?: string;
+}
+
+const LEAD: Status[] = ['error', 'running', 'updates', 'reboot', 'none', 'ok'];
+
+export function summarize(systems: SystemView[]): Summary {
+  const counts: Record<Status, number> = { none: 0, ok: 0, updates: 0, reboot: 0, running: 0, error: 0 };
+  for (const s of systems) counts[systemStatus(s)]++;
+  const checks = systems.flatMap((s) => (s.check ? [s.check.at] : [])).sort();
+  return { counts, lead: LEAD.find((st) => counts[st] > 0) ?? 'none', firstCheck: checks[0], lastCheck: checks.at(-1) };
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CheckResult, ProbeResult } from '../src/core/parse.ts';
-import type { SystemView } from '../src/server/api.ts';
-import { containerStatus, nextStep, steps, systemStatus } from '../src/ui/status.ts';
+import { autoCheckDue, type SystemView } from '../src/server/api.ts';
+import { containerStatus, imageTag, majorUpdate, nextStep, steps, summarize, systemStatus } from '../src/ui/status.ts';
 
 const now = new Date();
 const ago = (min: number) => new Date(now.getTime() - min * 60_000).toISOString();
@@ -100,7 +100,7 @@ describe('step bar', () => {
     });
     expect(steps(s)).toEqual([
       { step: 'pruefen', state: 'done' },
-      { step: 'probe', state: 'off', reason: 'nothing' },
+      { step: 'probe', state: 'done', reason: 'nothing' },
       { step: 'ausfuehren', state: 'done' },
     ]);
   });
@@ -149,17 +149,31 @@ describe('old kernels', () => {
     expect(steps(s).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'off', reason: 'afterReboot' });
   });
 
+  it('stays possible while packages are open, but the update is the main button', () => {
+    const s = at({ packages: [{ name: 'sudo', from: '1', to: '2' }], autoremove: { packages: old, failed: false } });
+    expect(nextStep(s)).toBe('probe');
+    expect(steps(s).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'ready' });
+  });
+
   it('is blocked when apt would remove more than kernels', () => {
     const s = at({ autoremove: { packages: [...old, 'libfoo1'], failed: false } });
     expect(nextStep(s)).toBeUndefined();
     expect(steps(s).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'off', reason: 'other' });
   });
 
-  it('is not shown without old kernels or on a Docker VM', () => {
-    for (const s of [at({ autoremove: { packages: [], failed: false } }), at({ autoremove: { packages: old, failed: false } }, 'docker')]) {
-      expect(nextStep(s)).toBeUndefined();
-      expect(steps(s).map((v) => v.step)).not.toContain('kernel-entfernen');
-    }
+  it('is not shown without old kernels', () => {
+    const s = at({ autoremove: { packages: [], failed: false } });
+    expect(nextStep(s)).toBeUndefined();
+    expect(steps(s).map((v) => v.step)).not.toContain('kernel-entfernen');
+  });
+
+  it('is the next step on a Docker VM with Debian kernels, never the meta package', () => {
+    const debian = ['linux-image-6.12.116+deb13-amd64', 'linux-headers-6.12.116+deb13-amd64', 'linux-headers-6.12.116+deb13-common', 'linux-kbuild-6.12.116+deb13'];
+    const s = at({ autoremove: { packages: debian, failed: false } }, 'docker');
+    expect(nextStep(s)).toBe('kernel-entfernen');
+    expect(steps(s).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'next' });
+    const meta = at({ autoremove: { packages: [...debian, 'linux-image-amd64'], failed: false } }, 'docker');
+    expect(steps(meta).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'off', reason: 'other' });
   });
 });
 
@@ -185,8 +199,90 @@ describe('status of a container row', () => {
 });
 
 describe('Ausführen without open packages', () => {
-  it('says there is nothing to install, not that a dry run is missing', () => {
+  it('counts Probe and Ausführen as done with nothing to install, not as a missing dry run', () => {
     const s = system({ check: { at: ago(5), result: check() } });
-    expect(steps(s)[2]).toEqual({ step: 'ausfuehren', state: 'off', reason: 'nothing' });
+    expect(steps(s).slice(1, 3)).toEqual([
+      { step: 'probe', state: 'done', reason: 'nothing' },
+      { step: 'ausfuehren', state: 'done', reason: 'nothing' },
+    ]);
+    // an old package list may only look like nothing: grey as before, no tick
+    const old = system({ check: { at: ago(5), result: check({ listUpdated: false }) } });
+    expect(steps(old).slice(1, 3).map((v) => v.state)).toEqual(['off', 'off']);
+  });
+});
+
+describe('summary of the overview', () => {
+  const ok = (min: number) => system({ check: { at: ago(min), result: check() } });
+  const open = system({ check: { at: ago(1), result: check({ packages: [pkg] }) } });
+  const reboot = system({ check: { at: ago(2), result: check({ kernel: { running: 'a', installed: 'b', rebootPending: true } }) } });
+
+  it('counts each status and spans the checks', () => {
+    const s = summarize([ok(5), ok(3), open]);
+    expect(s.counts).toEqual({ none: 0, ok: 2, updates: 1, reboot: 0, running: 0, error: 0 });
+    expect(s.lead).toBe('updates');
+    expect(s.firstCheck).toBe(ago(5));
+    expect(s.lastCheck).toBe(ago(1));
+  });
+
+  it('leads with an error, then a running system, then something to do, then not checked', () => {
+    const failed = system({ lastRun: { command: 'pruefen', at: ago(1), code: 255 } });
+    expect(summarize([ok(1), open, reboot, system(), system({ running: 'probe' }), failed]).lead).toBe('error');
+    expect(summarize([ok(1), open, system(), system({ running: 'probe' })]).lead).toBe('running');
+    expect(summarize([ok(1), reboot, system()]).lead).toBe('reboot');
+    expect(summarize([ok(1), system()]).lead).toBe('none');
+    expect(summarize([ok(1)]).lead).toBe('ok');
+  });
+});
+
+describe('automatic check', () => {
+  it('is due without a check and once the last one is an hour old', () => {
+    expect(autoCheckDue(system())).toBe(true);
+    expect(autoCheckDue(system({ check: { at: ago(59), result: check() } }))).toBe(false);
+    expect(autoCheckDue(system({ check: { at: ago(61), result: check() } }))).toBe(true);
+  });
+
+  it('counts a failed check as tried, so an unreachable system is tried once an hour', () => {
+    const failed = system({ lastRun: { command: 'pruefen', at: ago(10), code: 255 } });
+    expect(autoCheckDue(failed)).toBe(false);
+    expect(autoCheckDue({ ...failed, lastRun: { command: 'pruefen', at: ago(61), code: 255 } })).toBe(true);
+  });
+
+  it('leaves a failed run other than a check on the page until the user acts', () => {
+    const old = { at: ago(90), result: check() };
+    expect(autoCheckDue(system({ check: old, lastRun: { command: 'ausfuehren', at: ago(80), code: 100 } }))).toBe(false);
+    expect(autoCheckDue(system({ check: old, lastRun: { command: 'ausfuehren', at: ago(80), code: 0 } }))).toBe(true);
+  });
+
+  it('waits while something runs and while a dry run still counts', () => {
+    const old = { at: ago(90), result: check({ packages: [pkg] }) };
+    expect(autoCheckDue(system({ check: old, running: 'probe' }))).toBe(false);
+    expect(autoCheckDue(system({ check: old, rebooting: ago(1) }))).toBe(false);
+    expect(autoCheckDue(system({ check: old, probe: { at: ago(10), result: probe() } }))).toBe(false);
+    expect(autoCheckDue(system({ check: old, probe: { at: ago(40), result: probe() } }))).toBe(true);
+  });
+});
+
+describe('new major version', () => {
+  const to = (v: string) => ({ kind: 'version' as const, to: v });
+
+  it('counts only when the first number of a fixed version changes', () => {
+    expect(majorUpdate('docker.io/library/postgres:18.7', to('19.0'))).toBe(true);
+    expect(majorUpdate('ghcr.io/tecnativa/docker-socket-proxy:v0.5.0', to('v1.0.0'))).toBe(true);
+    expect(majorUpdate('docker.io/library/postgres:18.7', to('18.8'))).toBe(false);
+    expect(majorUpdate('ghcr.io/netalertx/netalertx:26.10.28', to('26.11.5'))).toBe(false);
+    expect(majorUpdate('lscr.io/linuxserver/speedtest-tracker:1.6.5-ls95', to('1.6.6-ls96'))).toBe(false);
+  });
+
+  it('never counts for a tag, a new image or without a number', () => {
+    expect(majorUpdate('louislam/uptime-kuma:2', to('3'))).toBe(false);
+    expect(majorUpdate('louislam/uptime-kuma:2', { kind: 'image' })).toBe(false);
+    expect(majorUpdate('nginx:latest', to('1.27.3'))).toBe(false);
+    expect(majorUpdate('reg.example:5000/app', to('2.0'))).toBe(false);
+  });
+
+  it('reads the tag past a registry port and a digest', () => {
+    expect(imageTag('reg.example:5000/app:1.2')).toBe('1.2');
+    expect(imageTag('reg.example:5000/app')).toBeUndefined();
+    expect(imageTag('postgres:18.7@sha256:abc')).toBe('18.7');
   });
 });

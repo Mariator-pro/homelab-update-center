@@ -2,7 +2,7 @@
   "name": "homelab-update-center",
   "productName": "Homelab Update Center",
   "private": true,
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "A desktop app for macOS and Windows that checks and runs updates for the machines in the home lab",
   "author": "Mariator-pro",
   "bin": {

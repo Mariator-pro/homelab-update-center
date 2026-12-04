@@ -27,7 +27,8 @@ export function App() {
   const [failures, setFailures] = useState<Failure[]>([]);
   const report = (f: Failure) => setFailures((all) => [...all, f]);
   const run = useRun(report);
-  // a run that ends with an error while the page is open gets a popup; runs from before the page was opened don't
+  // a run that ends with an error while the page is open gets a popup; runs from before the page was opened and
+  // automatic checks don't (their error shows on the card)
   const seen = useRef<Map<string, string>>(undefined);
   const watchRuns = (next: StateView) => {
     const key = (r?: { at: string; command: string }) => (r ? `${r.command}@${r.at}` : '');
@@ -38,7 +39,7 @@ export function App() {
     for (const s of next.systems) {
       if (s.running || key(s.lastRun) === seen.current.get(s.id)) continue;
       seen.current.set(s.id, key(s.lastRun));
-      const f = describe(t, s, s.lastRun);
+      const f = !s.lastRun?.auto && describe(t, s, s.lastRun);
       if (f) report(f);
     }
   };

@@ -15,17 +15,20 @@ import {
   TextField,
   ToggleButton,
   ToggleButtonGroup,
+  Tooltip,
 } from '@heroui/react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { SetupCheck } from '../../core/parse.ts';
 import type { Config, System, SystemType } from '../../core/systems.ts';
 import type { SetupCheckView, SetupView, WudWatchersView } from '../../server/api.ts';
 import { ApiError, get, post } from '../api.ts';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
-import { CopyIcon } from '../components/icons.tsx';
+import { CheckIcon, CopyIcon, HelpIcon } from '../components/icons.tsx';
 import { Stepper } from '../components/Stepper.tsx';
 import { ToneChip } from '../components/StatusChip.tsx';
+import { setupGuide } from '../repo.ts';
 import type { Tone } from '../tone.ts';
+import { useCopy } from '../useCopy.ts';
 import { usePrefs } from '../usePrefs.ts';
 
 interface Item extends System {
@@ -152,13 +155,14 @@ function CheckRow({ check, children }: { check: SetupCheck; children?: React.Rea
 
 function CommandLine({ text }: { text: string }) {
   const { t } = usePrefs();
+  const [copied, copy] = useCopy();
   return (
     <div className="flex items-start gap-2 rounded-lg border border-default/60 bg-default/20 py-2 pr-2 pl-3">
       <pre className="m-0 min-w-0 flex-1 overflow-x-auto font-mono text-xs leading-6 whitespace-pre select-all">{text}</pre>
-      {/* outline, not ghost: copying the command is what the page is there for */}
-      <Button size="sm" variant="outline" onPress={() => void navigator.clipboard.writeText(text).catch(() => {})}>
-        <CopyIcon size={14} />
-        {t.setup.copy}
+      {/* outline, not ghost: copying the command is what the page is there for; a tick and „Kopiert“ for a moment after copying */}
+      <Button size="sm" variant="outline" onPress={() => copy(text)}>
+        {copied ? <CheckIcon size={14} className="text-success" /> : <CopyIcon size={14} />}
+        <span aria-live="polite">{copied ? t.copied : t.setup.copy}</span>
       </Button>
     </div>
   );
@@ -285,16 +289,21 @@ export function SetupPage({ setupCommand, configFile, configError, onDone }: { s
   const nightOk = !nightSet || (HHMM.test(nightFrom) && HHMM.test(nightTo) && nightFrom < nightTo);
 
   // --- check ---
-  const runCheck = async (n: number) => {
-    const i = items[n]!;
-    setItems((all) => all.map((x, k) => (k === n ? { ...x, check: 'running' } : x)));
+  // only through setItems, so the function stays the same from render to render
+  const runCheck = useCallback(async (i: Item) => {
+    setItems((all) => all.map((x) => (x.id === i.id ? { ...x, check: 'running' } : x)));
     const res = await post<SetupCheckView>('/api/setup/check', { system: toSystem(i) }).catch((e: unknown): SetupCheckView => ({
       knownHost: true,
       problem: { kind: 'other', detail: e instanceof Error ? e.message : String(e) },
     }));
     setItems((all) => all.map((x) => (x.id === i.id ? { ...x, check: res } : x)));
-  };
+  }, []);
   const needsCheck = (i: Item) => !unchanged(i);
+  // on the step, every system without a result is checked, also unchanged ones, so the list always shows (read only);
+  // a system marked „running“ at once is not checked twice
+  useEffect(() => {
+    if (step === 3) items.forEach((i) => i.check === undefined && void runCheck(i));
+  }, [step, items, runCheck]);
   const readyCount = items.filter((i) => !needsCheck(i) || isReady(i.check)).length;
 
   // --- What's Up Docker ---
@@ -351,7 +360,17 @@ export function SetupPage({ setupCommand, configFile, configError, onDone }: { s
   return (
     <div className="flex flex-1 flex-col gap-6 [&>*:not(footer)]:max-w-4xl">
       <header className="flex flex-col gap-3">
-        <h1 className="text-2xl font-semibold">{view?.config ? T.manage : T.title}</h1>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-2xl font-semibold">{view?.config ? T.manage : T.title}</h1>
+          {/* ghost: a small trigger; the guide opens at the section of the current step */}
+          <Tooltip delay={300} closeDelay={0}>
+            <Button variant="ghost" onPress={() => window.open(setupGuide(step), '_blank', 'noreferrer')}>
+              <HelpIcon />
+              {T.guide}
+            </Button>
+            <Tooltip.Content placement="bottom">{T.guideHint}</Tooltip.Content>
+          </Tooltip>
+        </div>
         <Stepper label={T.title} steps={T.steps} current={step} canGo={(n) => gates.slice(0, n).every(Boolean)} onStepChange={goTo} doneLabel={T.stepDone} />
       </header>
 
@@ -555,14 +574,20 @@ export function SetupPage({ setupCommand, configFile, configError, onDone }: { s
       {step === 3 && (
         <>
           <p className="m-0 text-sm text-muted">{T.checkText}</p>
-          {items.map((i, n) => {
+          {items.map((i) => {
             const c = i.check;
             const res = c && c !== 'running' ? c : undefined;
-            const list = [...(res?.checks ?? [])].sort((a, b) => RANK[a.status] - RANK[b.status]);
+            const oldHelper = !!res?.helperOutdated;
+            // the helper script as one more point of the list; another one than the app's is a note, the system works
+            const helper: SetupCheck | undefined = res?.checks
+              ? { id: 'helper', status: oldHelper ? 'warn' : 'ok', need: 'recommended', fix: 'manual', msg: oldHelper ? T.helperOld : T.helperSame }
+              : undefined;
+            const list = [...(res?.checks ?? []), ...(helper ? [helper] : [])].sort((a, b) => RANK[a.status] - RANK[b.status]);
             const open = list.filter((x) => x.status !== 'ok');
             const met = list.filter((x) => x.status === 'ok');
             const fails = res ? failsOf(res) : 0;
-            const warns = open.length - fails;
+            // an info point only tells something, it is no note and does not turn the chip yellow
+            const warns = open.filter((x) => x.status !== 'info').length - fails;
             const chip: [Tone, string] =
               c === 'running'
                 ? ['running', T.checking]
@@ -638,7 +663,7 @@ export function SetupPage({ setupCommand, configFile, configError, onDone }: { s
                   {i.type === 'docker' && <p className="m-0 text-muted">{T.prune}</p>}
                 </Card.Content>
                 <Card.Footer>
-                  <Button variant="outline" isDisabled={c === 'running'} onPress={() => void runCheck(n)}>
+                  <Button variant="outline" isDisabled={c === 'running'} onPress={() => void runCheck(i)}>
                     {res ? T.checkAgain : T.check}
                   </Button>
                 </Card.Footer>
@@ -776,7 +801,7 @@ export function SetupPage({ setupCommand, configFile, configError, onDone }: { s
               variant="outline"
               isDisabled={items.every((i) => i.check === 'running')}
               // every system, also unchanged ones: "Check all" that skips some looks broken
-              onPress={() => items.forEach((i, n) => i.check !== 'running' && void runCheck(n))}
+              onPress={() => items.forEach((i) => i.check !== 'running' && void runCheck(i))}
             >
               {T.checkAll}
             </Button>

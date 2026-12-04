@@ -25,7 +25,7 @@ interface WudContainer {
   watcher: string;
   link?: string; // from the label wud.link.changelog
   labels?: Record<string, string>;
-  image?: { name?: string; registry?: { url?: string } }; // registry.url like https://ghcr.io/v2
+  image?: { name?: string; registry?: { url?: string }; tag?: { value?: string } }; // registry.url like https://ghcr.io/v2
   updateAvailable?: boolean;
   updateKind?: { kind?: string; remoteValue?: string };
   result?: { tag?: string };
@@ -34,22 +34,26 @@ interface WudContainer {
 // Docker Hub under the names the registry goes by.
 const HUB = new Set(['registry-1.docker.io', 'docker.io', 'index.docker.io', 'registry.hub.docker.com']);
 
-// Release notes: the label wud.link.changelog if it is an https link, else a page derived from the image.
-// Docker Hub only has its tag list; other registries than these get no link.
-export function releaseLink(c: Pick<WudContainer, 'link' | 'image'>): string | undefined {
+// Release notes: the label wud.link.changelog if it is an https link, else a page derived from the image. With a new
+// tag, the page of that release on GitHub (with a v in front of a tag that starts with a digit) or the tag list on
+// Docker Hub filtered to it. Other registries than these get no link.
+export function releaseLink(c: Pick<WudContainer, 'link' | 'image'>, tag?: string): string | undefined {
   if (c.link && URL.parse(c.link)?.protocol === 'https:') return c.link;
   const name = c.image?.name;
   const url = c.image?.registry?.url;
   if (!name || !url) return undefined;
   const host = URL.parse(url.includes('://') ? url : `https://${url}`)?.hostname;
   const parts = name.split('/');
-  if (host === 'ghcr.io' && parts.length === 2) return `https://github.com/${name}/releases`;
+  // GitHub releases mostly carry a v that image tags leave out (NetAlertX 26.11.1, release v26.11.1)
+  const release = tag ? `/tag/${encodeURIComponent(/^\d/.test(tag) ? `v${tag}` : tag)}` : '';
+  const filter = tag ? `?name=${encodeURIComponent(tag)}` : '';
+  if (host === 'ghcr.io' && parts.length === 2) return `https://github.com/${name}/releases${release}`;
   if (host === 'lscr.io' && parts.length === 2 && parts[0] === 'linuxserver')
-    return `https://github.com/linuxserver/docker-${parts[1]}/releases`;
+    return `https://github.com/linuxserver/docker-${parts[1]}/releases${release}`;
   if (host && HUB.has(host)) {
     if (parts.length === 1 || (parts.length === 2 && parts[0] === 'library'))
-      return `https://hub.docker.com/_/${parts.at(-1)}/tags`;
-    if (parts.length === 2) return `https://hub.docker.com/r/${name}/tags`;
+      return `https://hub.docker.com/_/${parts.at(-1)}/tags${filter}`;
+    if (parts.length === 2) return `https://hub.docker.com/r/${name}/tags${filter}`;
   }
   return undefined;
 }
@@ -59,13 +63,18 @@ export function toServices(containers: WudContainer[]): Record<string, NewVersio
   const out: Record<string, NewVersion> = {};
   for (const c of containers) {
     const service = c.labels?.['com.docker.compose.service'] ?? c.name;
-    const url = releaseLink(c);
-    const link = url ? { link: url } : {};
     const kind = c.updateKind?.kind;
     const to = c.updateKind?.remoteValue ?? c.result?.tag;
-    if (!c.updateAvailable) out[service] = { kind: 'current' };
-    else if (kind === 'tag' && to) out[service] = { kind: 'version', to, ...link };
-    else out[service] = { kind: 'image', ...link };
+    const url = releaseLink(c, kind === 'tag' ? to : undefined);
+    const link = url ? { link: url } : {};
+    // The running tag: its own release only if it reads as a version, for "latest" or "2" the page of all releases.
+    // The label wud.link.changelog counts only without an update; with one it is the link of the new version.
+    const tag = c.image?.tag?.value;
+    const installedUrl = releaseLink(c.updateAvailable ? { image: c.image } : c, tag && /^v?\d+\.\d+/.test(tag) ? tag : undefined);
+    const installed = installedUrl ? { installedLink: installedUrl } : {};
+    if (!c.updateAvailable) out[service] = { kind: 'current', ...installed };
+    else if (kind === 'tag' && to) out[service] = { kind: 'version', to, ...link, ...installed };
+    else out[service] = { kind: 'image', ...link, ...installed };
   }
   return out;
 }

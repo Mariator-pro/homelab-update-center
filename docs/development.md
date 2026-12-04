@@ -43,7 +43,7 @@ The tests of the helper scripts run them with bash and stand-ins for `ssh`, `scp
 - **SSH**: the app calls the system `ssh` with its own key (`~/.ssh/update-center`), never asks for a password or host key (`BatchMode=yes`). On each system that key may start only the helper script (`command=` in `authorized_keys`), which knows a fixed list of requests and refuses everything else.
 - **Helper script** (`src/helper/update-center`, installed as `/usr/local/sbin/update-center`): checks packages, kernel and containers, runs the dry run and the update. `apt` runs as a transient systemd service, so a dropped SSH connection does not stop it. Its output comes in sections (`== name ==`) that `src/core/parse.ts` reads.
 - **Containers**: new versions come from What's Up Docker with a read-only token (macOS keychain, on Windows a DPAPI file); `src/vm/update.sh` on the Docker VM updates one service.
-- **Logs**: every run writes a Markdown log to `logs/` in the data folder.
+- **Logs**: every run except a check writes a Markdown log to `logs/` in the data folder.
 
 ## Structure
 
