@@ -19,6 +19,7 @@ export const commandLabel = (t: Texts): Record<Command, string> => ({
   ausfuehren: t.apply,
   neustart: t.reboot,
   'kernel-entfernen': t.cleanup,
+  'pakete-entfernen': t.packageCleanup,
   'vms-neustarten': t.vmRestart,
   aktualisieren: t.update,
 });
@@ -30,6 +31,7 @@ export function runningText(t: Texts, s: SystemView): string {
     aktualisieren: t.updating(s.updating),
     ausfuehren: t.applying,
     'kernel-entfernen': t.cleaning,
+    'pakete-entfernen': t.packageCleaning,
     'vms-neustarten': t.vmRestarting,
     probe: t.probing,
     aenderungen: t.loadingChanges,
@@ -102,6 +104,7 @@ export function useRun(onError: (f: Failure) => void) {
     notReady: t.applyBlocker,
     noReboot: t.rebootBlocker,
     noCleanup: t.cleanupBlocker,
+    noPackageCleanup: t.packageCleanupBlocker,
     noVmRestart: t.vmRestartBlocker,
     noChanges: t.changesBlocker,
   };
@@ -114,7 +117,8 @@ export function useRun(onError: (f: Failure) => void) {
       onError({ title: t.actionFailed, text: text || t.actionRefused, ...(!explained && { detail: e.message }) });
     });
   };
-  const start = (system: string, command: Command) => send('/api/run', { system, command });
+  // packages: for pakete-entfernen the list the question showed; the server refuses when its list differs
+  const start = (system: string, command: Command, packages?: string[]) => send('/api/run', { system, command, ...(packages && { packages }) });
   const update = (system: string, service: string) => send('/api/update', { system, service });
   return { start, update };
 }

@@ -155,10 +155,27 @@ describe('old kernels', () => {
     expect(steps(s).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'ready' });
   });
 
-  it('is blocked when apt would remove more than kernels', () => {
+  it('offers „Pakete entfernen“ instead when apt would remove more than kernels, never as the main button', () => {
     const s = at({ autoremove: { packages: [...old, 'libfoo1'], failed: false } });
     expect(nextStep(s)).toBeUndefined();
-    expect(steps(s).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'off', reason: 'other' });
+    expect(steps(s).at(-1)).toEqual({ step: 'pakete-entfernen', state: 'ready' });
+    expect(steps(s).map((v) => v.step)).not.toContain('kernel-entfernen');
+    const before = at({ autoremove: { packages: ['libfoo1'], failed: false }, kernel: { running: '1', installed: '2', rebootPending: true } });
+    expect(steps(before).at(-1)).toEqual({ step: 'pakete-entfernen', state: 'off', reason: 'afterReboot' });
+  });
+
+  it('blocks „Pakete entfernen“ when the important package, the running kernel or a kernel meta package would go', () => {
+    const lists: [SystemView['type'], string[]][] = [
+      ['pve', ['libfoo1', 'proxmox-ve']],
+      ['pve', ['libfoo1', 'proxmox-default-kernel']],
+      ['pve', ['libfoo1', 'proxmox-kernel-7.0.14-29-pve-signed']],
+      ['docker', ['libfoo1', 'docker-ce']],
+      ['docker', ['libfoo1', 'linux-image-amd64']],
+    ];
+    for (const [type, packages] of lists) {
+      const s = at({ autoremove: { packages, failed: false }, kernel: { running: '7.0.14-29-pve', installed: '7.0.14-29-pve', rebootPending: false } }, type);
+      expect(steps(s).at(-1)).toEqual({ step: 'pakete-entfernen', state: 'off', reason: 'important' });
+    }
   });
 
   it('is not shown without old kernels', () => {
@@ -173,7 +190,7 @@ describe('old kernels', () => {
     expect(nextStep(s)).toBe('kernel-entfernen');
     expect(steps(s).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'next' });
     const meta = at({ autoremove: { packages: [...debian, 'linux-image-amd64'], failed: false } }, 'docker');
-    expect(steps(meta).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'off', reason: 'other' });
+    expect(steps(meta).at(-1)).toEqual({ step: 'pakete-entfernen', state: 'off', reason: 'important' });
   });
 });
 

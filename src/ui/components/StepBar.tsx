@@ -13,7 +13,7 @@ function line(t: Texts, s: SystemView, v: StepView): string {
     return (v.step === 'neustart' ? t.pbsNightReboot : t.pbsNightVms)(s.pbsNight.from, s.pbsNight.to);
   }
   if ((v.state === 'off' || v.state === 'done') && v.reason) {
-    const texts = v.step === 'probe' ? t.probeBlocker : v.step === 'neustart' ? t.rebootBlocker : v.step === 'kernel-entfernen' ? t.cleanupBlocker : v.step === 'vms-neustarten' ? t.vmRestartBlocker : t.applyBlocker;
+    const texts = v.step === 'probe' ? t.probeBlocker : v.step === 'neustart' ? t.rebootBlocker : v.step === 'kernel-entfernen' ? t.cleanupBlocker : v.step === 'pakete-entfernen' ? t.packageCleanupBlocker : v.step === 'vms-neustarten' ? t.vmRestartBlocker : t.applyBlocker;
     return texts[v.reason] ?? '';
   }
   if (v.state === 'done') {
@@ -24,6 +24,7 @@ function line(t: Texts, s: SystemView, v: StepView): string {
   if (v.step === 'neustart' && s.type === 'pve') return t.rebootHintPve;
   if (v.step === 'vms-neustarten') return t.vmRestartHint(oldQemuVms(s).length);
   if (v.step === 'kernel-entfernen' && s.check?.result.autoremove) return t.cleanupHint(s.check.result.autoremove.packages.length);
+  if (v.step === 'pakete-entfernen' && s.check?.result.autoremove) return t.packageCleanupHint(s.check.result.autoremove.packages.length);
   return t.stepHint[v.step];
 }
 

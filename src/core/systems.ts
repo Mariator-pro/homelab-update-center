@@ -31,7 +31,7 @@ export interface Config {
 
 // The subcommands of the helper script the app may start so far; /api/run takes only COMMANDS,
 // aktualisieren comes only through /api/update with service and version from the server's own state.
-export const COMMANDS = ['pruefen', 'probe', 'aenderungen', 'ausfuehren', 'neustart', 'kernel-entfernen', 'vms-neustarten'] as const;
+export const COMMANDS = ['pruefen', 'probe', 'aenderungen', 'ausfuehren', 'neustart', 'kernel-entfernen', 'pakete-entfernen', 'vms-neustarten'] as const;
 export type Command = (typeof COMMANDS)[number] | 'aktualisieren';
 
 // The app may reboot pve and PBS; Docker VMs only when systems.json allows it (spec/capabilities/reboot.md).

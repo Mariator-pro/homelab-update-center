@@ -22,13 +22,13 @@ import type { SetupCheck } from '../../core/parse.ts';
 import type { Config, System, SystemType } from '../../core/systems.ts';
 import type { SetupCheckView, SetupView, WudWatchersView } from '../../server/api.ts';
 import { ApiError, get, post } from '../api.ts';
+import { CommandLine } from '../components/CommandLine.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
-import { CheckIcon, CopyIcon, HelpIcon } from '../components/icons.tsx';
+import { HelpIcon } from '../components/icons.tsx';
 import { Stepper } from '../components/Stepper.tsx';
 import { ToneChip } from '../components/StatusChip.tsx';
 import { setupGuide } from '../repo.ts';
 import type { Tone } from '../tone.ts';
-import { useCopy } from '../useCopy.ts';
 import { usePrefs } from '../usePrefs.ts';
 
 interface Item extends System {
@@ -134,6 +134,9 @@ function StatusIcon({ status }: { status: SetupCheck['status'] }) {
   );
 }
 
+// a met point shows only its name, the title says it all; these keep their message, it names the file
+const KEEP_MSG = new Set(['compose-file', 'authorized-keys']);
+
 // one point of the check list: icon, name, what the system says, and for an open point how much it matters
 function CheckRow({ check, children }: { check: SetupCheck; children?: React.ReactNode }) {
   const { t } = usePrefs();
@@ -146,27 +149,13 @@ function CheckRow({ check, children }: { check: SetupCheck; children?: React.Rea
           <span className="text-sm font-medium">{T.checks[check.id] ?? check.id}</span>
           {check.status !== 'ok' && <span className="text-xs text-muted">{T.need[check.need]}</span>}
         </div>
-        <span className="text-xs break-words text-muted">{check.msg}</span>
+        {(check.status !== 'ok' || KEEP_MSG.has(check.id)) && <span className="text-xs break-words text-muted">{check.msg}</span>}
         {children}
       </div>
     </li>
   );
 }
 
-function CommandLine({ text }: { text: string }) {
-  const { t } = usePrefs();
-  const [copied, copy] = useCopy();
-  return (
-    <div className="flex items-start gap-2 rounded-lg border border-default/60 bg-default/20 py-2 pr-2 pl-3">
-      <pre className="m-0 min-w-0 flex-1 overflow-x-auto font-mono text-xs leading-6 whitespace-pre select-all">{text}</pre>
-      {/* outline, not ghost: copying the command is what the page is there for; a tick and „Kopiert“ for a moment after copying */}
-      <Button size="sm" variant="outline" onPress={() => copy(text)}>
-        {copied ? <CheckIcon size={14} className="text-success" /> : <CopyIcon size={14} />}
-        <span aria-live="polite">{copied ? t.copied : t.setup.copy}</span>
-      </Button>
-    </div>
-  );
-}
 
 // configError: systems.json is there but can't be read; the assistant starts empty and asks before it replaces the file
 export function SetupPage({ setupCommand, configFile, configError, onDone }: { setupCommand?: string; configFile: string; configError?: string; onDone: () => void }) {
@@ -580,7 +569,7 @@ export function SetupPage({ setupCommand, configFile, configError, onDone }: { s
             const oldHelper = !!res?.helperOutdated;
             // the helper script as one more point of the list; another one than the app's is a note, the system works
             const helper: SetupCheck | undefined = res?.checks
-              ? { id: 'helper', status: oldHelper ? 'warn' : 'ok', need: 'recommended', fix: 'manual', msg: oldHelper ? T.helperOld : T.helperSame }
+              ? { id: 'helper', status: oldHelper ? 'warn' : 'ok', need: 'recommended', fix: 'manual', msg: oldHelper ? T.helperOld : '' }
               : undefined;
             const list = [...(res?.checks ?? []), ...(helper ? [helper] : [])].sort((a, b) => RANK[a.status] - RANK[b.status]);
             const open = list.filter((x) => x.status !== 'ok');

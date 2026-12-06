@@ -1,5 +1,6 @@
 // update.sh and the argument checks of the helper script, with a fake docker on the PATH; never a real Docker.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -172,6 +173,10 @@ describe('helper script, aktualisieren', () => {
     expect(helper('ausfuehren jetzt').status).toBe(2);
     expect(helper('neustart sofort').status).toBe(2);
     expect(helper('kernel-entfernen 7.0.14-28').status).toBe(2);
+    expect(helper('pakete-entfernen').status).toBe(2);
+    expect(helper('pakete-entfernen 0123456789ABCDEF').status).toBe(2);
+    expect(helper('pakete-entfernen 0123456789abcde').status).toBe(2);
+    expect(helper('pakete-entfernen 0123456789abcdef mehr').status).toBe(2);
     expect(helper('vms-neustarten 100').status).toBe(2);
     expect(helper('aenderungen sudo').status).toBe(2);
     expect(helper('einrichtung-pruefen docker /tmp').status).toBe(2);
@@ -190,6 +195,7 @@ describe('helper script, aktualisieren', () => {
     expect(helper('ausfuehren').status).toBe(3);
     expect(helper('neustart').status).toBe(3);
     expect(helper('kernel-entfernen').status).toBe(3);
+    expect(helper('pakete-entfernen 0123456789abcdef').status).toBe(3);
     expect(helper('vms-neustarten').status).toBe(3);
     expect(helper('aenderungen').status).toBe(3);
     expect(helper('einrichtung-pruefen').status).toBe(3);
@@ -331,9 +337,10 @@ describe('helper script, probe summary', () => {
   });
 });
 
-// kernel-entfernen never removes the running kernel or anything but kernels; fake systemctl, uname and apt-get on the
-// PATH, the newest kernel and the apt run itself stubbed (no /boot on the Mac, never a real apt)
-describe('helper script, kernel-entfernen', () => {
+// kernel-entfernen never removes the running kernel or anything but kernels, pakete-entfernen only the confirmed list;
+// fake systemctl, uname and apt-get on the PATH, the newest kernel and the apt run itself stubbed (no /boot on the Mac,
+// never a real apt)
+describe('helper script, kernel-entfernen and pakete-entfernen', () => {
   const helperText = readFileSync(join(ROOT, 'src/helper/update-center'), 'utf8');
   const fn = (start: string) => {
     const a = helperText.indexOf(start);
@@ -354,18 +361,18 @@ describe('helper script, kernel-entfernen', () => {
   });
   afterEach(() => rmSync(fakes, { recursive: true, force: true }));
 
-  const cleanup = (remove: string[], system = 'pve', running = '7.0.14-31-pve') => {
+  const cleanup = (remove: string[], system = 'pve', running = '7.0.14-31-pve', sum = '') => {
     const script = [
       'set -u',
       'APT_UNIT=update-center-apt VMS_UNIT=update-center-vms',
-      ...['section() {', 'fail() {', 'vms_busy() {', 'apt_busy() {', 'autoremove_packages() {', 'is_kernel_package() {', 'cmd_kernel_entfernen() {'].map(fn),
+      ...['section() {', 'fail() {', 'vms_busy() {', 'apt_busy() {', 'autoremove_packages() {', 'is_kernel_package() {', 'important_package() {', 'packages_sum() {', 'cmd_kernel_entfernen() {'].map(fn),
       `newest_kernel() { echo ${running}; }`,
       'run_apt() { echo "run_apt $*"; }',
       'kernel_section() { :; }',
       'autoremove_section() { :; }',
-      `cmd_kernel_entfernen ${system}`,
+      `cmd_kernel_entfernen ${system} ${sum}`,
     ].join('\n');
-    return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${fakes}:/usr/bin:/bin`, REMOVE: remove.join(' '), RUNNING: running } });
+    return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${fakes}:/usr/bin:/bin:/usr/sbin:/sbin`, REMOVE: remove.join(' '), RUNNING: running } });
   };
 
   it('removes old kernel images and headers', () => {
@@ -391,6 +398,37 @@ describe('helper script, kernel-entfernen', () => {
   it('stops before apt when the running kernel or another package would go', () => {
     for (const pkg of ['proxmox-kernel-7.0.14-31-pve-signed', 'proxmox-headers-7.0.14-31-pve', 'libfoo1']) {
       const r = cleanup(['proxmox-kernel-7.0.14-29-pve-signed', pkg]);
+      expect(r.stdout).toContain('abbruch=ja');
+      expect(r.stdout).not.toContain('run_apt');
+      expect(r.status).toBe(1);
+    }
+  });
+
+  // the sum the app sends: the same as packageSum() in src/core/parse.ts
+  const sumOf = (list: string[]) => createHash('sha256').update(list.map((p) => `${p}\n`).join('')).digest('hex').slice(0, 16);
+  const libs = ['gsasl-common', 'libgsasl18', 'libntlm0'];
+
+  it('removes other packages too, but only the confirmed list', () => {
+    const r = cleanup(libs, 'docker', '6.12.118+deb13-amd64', sumOf(libs));
+    expect(r.stdout).toContain('== pakete-entfernen ==');
+    expect(r.stdout).toContain('abbruch=nein');
+    expect(r.stdout).toContain('run_apt _autoremove autoremove');
+    expect(r.status).toBe(0);
+    const changed = cleanup([...libs, 'libfoo1'], 'docker', '6.12.118+deb13-amd64', sumOf(libs));
+    expect(changed.stdout).toContain('list of packages has changed');
+    expect(changed.stdout).not.toContain('run_apt');
+    expect(changed.status).toBe(1);
+  });
+
+  it('never removes the important package or the running kernel, even when confirmed', () => {
+    for (const [system, list] of [
+      ['docker', [...libs, 'docker-ce']],
+      ['docker', [...libs, 'linux-image-amd64']],
+      ['pve', ['libfoo1', 'proxmox-ve']],
+      ['pbs', ['libfoo1', 'proxmox-backup-server']],
+      ['pve', ['libfoo1', 'proxmox-kernel-7.0.14-31-pve-signed']],
+    ] as const) {
+      const r = cleanup([...list], system, '7.0.14-31-pve', sumOf([...list]));
       expect(r.stdout).toContain('abbruch=ja');
       expect(r.stdout).not.toContain('run_apt');
       expect(r.status).toBe(1);
@@ -497,7 +535,7 @@ describe('update-center-setup', () => {
     writeFileSync(join(tmp, 'calls'), '');
     const r = spawnSync('bash', [SETUP, 'install', 'docker', join(tmp, 'compose')], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin`, HOME: tmp, CALLS: join(tmp, 'calls') } });
     expect(r.status).toBe(1);
-    expect(r.stdout).toContain('check=docker-group status=fail need=required fix=auto msg=anna is not in the group docker');
+    expect(r.stdout).toContain('check=docker-group status=fail need=required fix=auto msg=anna isn\'t in the group docker, so the app can\'t control the containers.');
     expect(r.stderr).toContain('a required point is open');
     expect(readFileSync(join(tmp, 'calls'), 'utf8')).toBe('');
   });
@@ -519,6 +557,7 @@ describe('update-center-setup', () => {
     getent: `echo "anna:x:1000:1000::${'$'}{HOME}:/bin/bash"`,
     id: 'case "$*" in -un) echo anna ;; -u) echo 1000 ;; *) echo anna sudo docker ;; esac',
     sudo: 'exit 0',
+    docker: 'exit 0',
     'dpkg-query': 'case "$4" in docker-ce|unattended-upgrades) echo "install ok installed" ;; esac',
     'apt-config': `echo 'APT::Periodic::Unattended-Upgrade "1";'; echo 'Unattended-Upgrade::Automatic-Reboot "true";'`,
   };
@@ -531,7 +570,19 @@ describe('update-center-setup', () => {
     expect(Object.values(ok.points).every((l) => l.includes('status=ok'))).toBe(true);
     const bad = check(['docker', join(tmp, 'compose'), 'anna'], dockerUser, { 'compose.yaml': COMPOSE.replace('uptime-kuma:2', 'uptime-kuma:${TAG}') });
     expect(bad.status).toBe(1);
-    expect(bad.points['image-tags']).toContain('status=fail need=required fix=manual msg=image: with a variable in compose.yaml, line 3;');
+    expect(bad.points['image-tags']).toContain('status=fail need=required fix=manual msg=In compose.yaml, line 3 takes the image from a variable.');
+  });
+
+  // a docker on the real PATH (/usr/bin) would hide the missing one
+  it.skipIf(existsSync('/usr/bin/docker') || existsSync('/bin/docker'))('requires Docker, and lets another source than docker-ce pass with a note', () => {
+    const { docker, ...noDocker } = dockerUser;
+    const none = check(['docker', join(tmp, 'compose'), 'anna'], noDocker, { 'compose.yaml': COMPOSE });
+    expect(none.status).toBe(1);
+    expect(none.points.docker).toContain('status=fail need=required');
+    expect(none.points['docker-ce']).toBeUndefined();
+    const other = check(['docker', join(tmp, 'compose'), 'anna'], { ...dockerUser, docker, 'dpkg-query': 'case "$4" in unattended-upgrades) echo "install ok installed" ;; esac' }, { 'compose.yaml': COMPOSE });
+    expect(other.points.docker).toContain('status=ok');
+    expect(other.points['docker-ce']).toContain('status=warn need=recommended');
   });
 
   it('refuses two compose files, an override file and include', () => {
@@ -547,7 +598,7 @@ describe('update-center-setup', () => {
     const pve = (sources: string) =>
       check(['pve'], { pveversion: 'exit 0', sshd: 'echo "permitrootlogin prohibit-password"', 'apt-get': `printf '${sources}'`, systemctl: 'exit 1' }).points;
     expect(pve('https://enterprise.proxmox.com/debian/pve pve-enterprise\\nhttp://deb.debian.org/debian main\\n').repositories).toContain('status=fail');
-    expect(pve('http://deb.debian.org/debian main\\n').repositories).toContain('pve-no-subscription is missing');
+    expect(pve('http://deb.debian.org/debian main\\n').repositories).toContain('pve-no-subscription is missing.');
     const good = pve('http://download.proxmox.com/debian/pve pve-no-subscription\\n');
     expect(good.repositories).toContain('status=ok');
     expect(good['root-login']).toContain('status=ok');

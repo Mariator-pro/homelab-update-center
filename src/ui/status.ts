@@ -1,12 +1,12 @@
 // One status per system and per row, and the next step (spec/capabilities/status-and-steps.md). No texts here:
 // the page maps the keys to texts.ts.
 import type { Container } from '../core/parse.ts';
-import { applyBlocker, cleanupBlocker, freshProbe, oldQemuVms, rebootable, rebootBlocker, vmRestartBlocker, type NewVersion, type SystemView } from '../server/api.ts';
+import { applyBlocker, cleanupBlocker, freshProbe, isKernelPackage, packageCleanupBlocker, oldQemuVms, rebootable, rebootBlocker, vmRestartBlocker, type NewVersion, type SystemView } from '../server/api.ts';
 
 // Colours: none grey, ok green, updates and reboot yellow, running blue, error red.
 export type Status = 'none' | 'ok' | 'updates' | 'reboot' | 'running' | 'error';
 
-export type Step = 'pruefen' | 'probe' | 'ausfuehren' | 'neustart' | 'vms-neustarten' | 'kernel-entfernen';
+export type Step = 'pruefen' | 'probe' | 'ausfuehren' | 'neustart' | 'vms-neustarten' | 'kernel-entfernen' | 'pakete-entfernen';
 
 // Why a system shows „Fehler“, the first that applies.
 export type ErrorReason = 'run' | 'update' | 'blocked' | 'container' | 'vm' | 'afterCheck' | 'lastApply';
@@ -105,11 +105,17 @@ export function steps(s: SystemView): StepView[] {
     else out.push(mark('vms-neustarten', false));
   }
 
-  // old kernels only where apt would remove some; before the reboot it says why it has to wait
+  // old kernels only where apt would remove some; before the reboot it says why it has to wait. With more than kernels
+  // in the list „Nicht benötigte Pakete entfernen“ instead, never the main button
   if (check?.autoremove?.packages.length) {
-    const cb = cleanupBlocker(s);
-    if (cb) out.push({ step: 'kernel-entfernen', state: 'off', reason: cb });
-    else out.push(mark('kernel-entfernen', false));
+    if (check.autoremove.packages.every(isKernelPackage)) {
+      const cb = cleanupBlocker(s);
+      if (cb) out.push({ step: 'kernel-entfernen', state: 'off', reason: cb });
+      else out.push(mark('kernel-entfernen', false));
+    } else {
+      const pb = packageCleanupBlocker(s);
+      out.push(pb ? { step: 'pakete-entfernen', state: 'off', reason: pb } : { step: 'pakete-entfernen', state: 'ready' });
+    }
   }
   return out;
 }

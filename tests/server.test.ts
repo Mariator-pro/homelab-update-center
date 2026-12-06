@@ -9,7 +9,7 @@ import { parseConfig } from '../src/core/config.ts';
 import { ensureRoot, paths, type Paths } from '../src/core/paths.ts';
 import type { RunResult } from '../src/core/ssh.ts';
 import { TOKEN_HEADER, type AppUpdateView, type SetupCheckView, type SetupView, type StateView } from '../src/server/api.ts';
-import { SECURITY_HEADERS, startServer, type RunningServer } from '../src/server/server.ts';
+import { packageSum, SECURITY_HEADERS, startServer, type RunningServer } from '../src/server/server.ts';
 
 // never the keychain of this computer
 const noToken = async () => undefined;
@@ -463,6 +463,43 @@ describe('runs', () => {
       expect((await post({ system: 'pve', command: 'kernel-entfernen' })).status).toBe(200);
       await settle(4);
       expect(requests).toEqual(['pruefen', 'pruefen', 'kernel-entfernen', 'pruefen']);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('removes other packages only as the list the page confirmed, with its sum, then checks again', async () => {
+    const requests: string[] = [];
+    const list = ['gsasl-common', 'libgsasl18'];
+    const other = await startServer({
+      paths: p,
+      config: CONFIG,
+      readWudToken: noToken,
+      port: 0,
+      run: async (_s, request, onLine) => {
+        requests.push(request);
+        const output = request === 'pruefen' ? `== kernel ==\nlaufend=1\ninstalliert=1\nneustart=nein\n== autoremove ==\n${list.map((x) => `paket=${x}`).join('\n')}` : '== pakete-entfernen ==\n== ergebnis ==\napt-exit=0';
+        output.split('\n').forEach(onLine);
+        return { code: 0, output };
+      },
+    });
+    const post = (body: unknown) => call(`${other.url}/api/run`, { method: 'POST', headers: { [TOKEN_HEADER]: other.token, 'Content-Type': 'application/json' }, body });
+    const pve = async () => (JSON.parse((await call(`${other.url}/api/state`, { headers: { [TOKEN_HEADER]: other.token } })).text) as StateView).systems[0];
+    const settle = async (n: number) => {
+      for (let i = 0; i < 100 && (requests.length < n || (await pve()).running); i++) await new Promise((r) => setTimeout(r, 20));
+    };
+    try {
+      await post({ system: 'pve', command: 'pruefen' });
+      await settle(1);
+      for (const packages of [undefined, ['gsasl-common'], [...list, 'libfoo1']]) {
+        const refused = await post({ system: 'pve', command: 'pakete-entfernen', packages });
+        expect(refused.status).toBe(409);
+        expect(JSON.parse(refused.text)).toEqual({ error: 'changed', code: 'noPackageCleanup' });
+      }
+      expect((await post({ system: 'pve', command: 'pakete-entfernen', packages: list })).status).toBe(200);
+      await settle(3);
+      expect(requests).toEqual(['pruefen', `pakete-entfernen ${packageSum(list)}`, 'pruefen']);
+      expect(packageSum(list)).toBe(createHash('sha256').update('gsasl-common\nlibgsasl18\n').digest('hex').slice(0, 16));
     } finally {
       await other.close();
     }

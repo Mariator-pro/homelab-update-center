@@ -476,11 +476,18 @@ cmd_ausfuehren() {
 	return $status
 }
 
+# first 16 hex digits of SHA-256 over the package names, one per line; the app computes the same over the list it showed
+packages_sum() {
+	printf '%s\n' "$1" | sha256sum | cut -c1-16
+}
+
 # removes old kernels with apt-get autoremove (spec/capabilities/kernel-cleanup.md): only once the newest kernel runs,
-# only kernel packages, never the running kernel
+# only kernel packages, never the running kernel. With a sum (pakete-entfernen) also other packages autoremove names,
+# but only the list the user confirmed, never the important package of the system and never the running kernel.
 cmd_kernel_entfernen() {
-	local system=$1 running newest list pkg abbruch=nein n=0 rc
-	section kernel-entfernen
+	local system=$1 sum=${2:-} running newest list pkg abbruch=nein n=0 rc important
+	important=$(important_package "$system")
+	if [ -n "$sum" ]; then section pakete-entfernen; else section kernel-entfernen; fi
 	vms_busy && return 1
 	if apt_busy; then
 		echo "Error: a system update is still running on this system"
@@ -496,11 +503,21 @@ cmd_kernel_entfernen() {
 		echo "Error: apt-get -s autoremove failed"
 		return 1
 	fi
+	if [ -n "$sum" ] && [ "$(packages_sum "$list")" != "$sum" ]; then
+		echo "Error: the list of packages has changed since the check, nothing removed; check again"
+		return 1
+	fi
 	for pkg in $list; do
 		echo "Remv $pkg"
 		n=$((n + 1))
-		if ! is_kernel_package "$pkg"; then
+		if [ -z "$sum" ] && ! is_kernel_package "$pkg"; then
 			echo "grund=$pkg is not a kernel package"
+			abbruch=ja
+		elif [ "$pkg" = "$important" ]; then
+			echo "grund=$pkg is the important package of this system"
+			abbruch=ja
+		elif [[ $pkg =~ ^linux-image-[a-z] || $pkg == proxmox-default-kernel ]]; then
+			echo "grund=$pkg brings the new kernels"
 			abbruch=ja
 		elif [[ $pkg == *-"$running" || $pkg == *-"$running"-signed ]]; then
 			echo "grund=$pkg is the running kernel"
@@ -636,6 +653,9 @@ case ${words[0]} in
 	pruefen|probe|aenderungen|ausfuehren|kernel-entfernen|einrichtung-pruefen)
 		[ ${#words[@]} -eq 1 ] || fail "${words[0]} takes no further arguments"
 		;;
+	pakete-entfernen)
+		[ ${#words[@]} -eq 2 ] && [[ ${words[1]} =~ ^[0-9a-f]{16}$ ]] || fail "usage: pakete-entfernen SUM (16 hex digits)"
+		;;
 	neustart)
 		if [ ${#words[@]} -eq 3 ] && [ "${words[1]}" = nacht ]; then
 			NIGHT=${words[2]}
@@ -677,6 +697,7 @@ case ${words[0]} in
 	ausfuehren) cmd_ausfuehren "$system" ;;
 	neustart) cmd_neustart "$system" ;;
 	kernel-entfernen) cmd_kernel_entfernen "$system" ;;
+	pakete-entfernen) cmd_kernel_entfernen "$system" "${words[1]}" ;;
 	vms-neustarten) cmd_vms_neustarten "$system" ;;
 	einrichtung-pruefen) cmd_einrichtung_pruefen "$system" ;;
 	aktualisieren) cmd_aktualisieren "$system" "${words[@]:1}" ;;

@@ -1,8 +1,9 @@
 import { Alert, Button, Card, Link, Spinner } from '@heroui/react';
 import { useState } from 'react';
-import { freshProbe, oldQemuVms, rebootable, type NewVersion, type SystemView } from '../../server/api.ts';
+import { freshProbe, isKernelPackage, oldQemuVms, rebootable, type NewVersion, type SystemView } from '../../server/api.ts';
 import { freshChanges } from '../changes.ts';
 import { ChangesDialog } from '../components/ChangesDialog.tsx';
+import { CommandLine } from '../components/CommandLine.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { StatusChip, ToneChip } from '../components/StatusChip.tsx';
 import type { Tone } from '../tone.ts';
@@ -106,7 +107,10 @@ export function SystemPage({ s, run, setup }: { s: SystemView; run: ReturnType<t
   const probeFresh = freshProbe(s);
   const problem = failure(t, s);
   const busy = !!s.running || !!s.rebooting;
-  const [ask, setAsk] = useState<'ausfuehren' | 'neustart' | 'vms-neustarten' | 'kernel-entfernen'>();
+  const [ask, setAsk] = useState<'ausfuehren' | 'neustart' | 'vms-neustarten' | 'kernel-entfernen' | 'pakete-entfernen'>();
+  // the list the question for „Nicht benötigte Pakete entfernen“ shows, kept while it is open: the server removes only
+  // this list, also when an automatic check comes in meanwhile
+  const [asked, setAsked] = useState<string[]>([]);
   const [showChanges, setShowChanges] = useState(false);
   // the update to a new major version that waits for „Aktualisieren“ in the question; kept after closing, so the
   // dialog keeps its text while it fades out
@@ -128,7 +132,11 @@ export function SystemPage({ s, run, setup }: { s: SystemView; run: ReturnType<t
   }
 
   // Ausführen, Neu starten, VMs neu starten and Alte Kernel entfernen ask first, Prüfen and Probe only read
-  const onStep = (step: Step) => (step === 'pruefen' || step === 'probe' ? run.start(s.id, step) : setAsk(step));
+  const onStep = (step: Step) => {
+    if (step === 'pruefen' || step === 'probe') return run.start(s.id, step);
+    if (step === 'pakete-entfernen') setAsked(check?.autoremove?.packages ?? []);
+    setAsk(step);
+  };
 
   const times = checkTimes(t, s);
   const runningVms = check?.vms?.filter((vm) => vm.status === 'running').length ?? 0;
@@ -171,8 +179,9 @@ export function SystemPage({ s, run, setup }: { s: SystemView; run: ReturnType<t
           <Alert.Content>
             <Alert.Title>{t.helperOutdated}</Alert.Title>
             {setup && (
-              <Alert.Description>
-                {t.helperOutdatedText} <code className="font-mono select-all">{installCommand(setup, s)}</code>
+              <Alert.Description className="flex flex-col gap-2">
+                <span>{t.helperOutdatedText}</span>
+                <CommandLine text={installCommand(setup, s)} />
               </Alert.Description>
             )}
           </Alert.Content>
@@ -225,6 +234,14 @@ export function SystemPage({ s, run, setup }: { s: SystemView; run: ReturnType<t
         text={check?.autoremove && t.cleanupConfirmText(check.autoremove.packages)}
         confirm={t.cleanup}
         onConfirm={() => run.start(s.id, 'kernel-entfernen')}
+        onClose={() => setAsk(undefined)}
+      />
+      <ConfirmDialog
+        open={ask === 'pakete-entfernen'}
+        title={t.packageCleanupConfirmTitle(s.name)}
+        text={t.packageCleanupConfirmText(asked)}
+        confirm={t.packageCleanup}
+        onConfirm={() => run.start(s.id, 'pakete-entfernen', asked)}
         onClose={() => setAsk(undefined)}
       />
       {major && (
@@ -301,7 +318,7 @@ export function SystemPage({ s, run, setup }: { s: SystemView; run: ReturnType<t
               </dl>
               {check.autoremove && check.autoremove.packages.length > 0 && (
                 <div className="flex flex-col gap-1">
-                  <span className="text-muted">{t.cleanupList}</span>
+                  <span className="text-muted">{check.autoremove.packages.every(isKernelPackage) ? t.cleanupList : t.packageCleanupList}</span>
                   <pre className="font-mono text-xs">{check.autoremove.packages.join('\n')}</pre>
                 </div>
               )}

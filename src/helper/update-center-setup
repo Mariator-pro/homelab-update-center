@@ -11,7 +11,7 @@
 # user, default the one running this (the helper script passes it, since it runs as root).
 #
 # check prints one line per point and ends with exit code 1 when a required point fails:
-#   check=docker-group status=fail need=required fix=auto msg=anna is not in the group docker
+#   check=docker-group status=fail need=required fix=auto msg=anna isn't in the group docker, so the app can't control the containers.
 # status: ok, fail, warn, info; need: required (blocks install), recommended, info; fix: auto, manual, none.
 #
 # install expects next to it: update-center (the helper script), app-key.pub (the public app key) and, on a Docker VM,
@@ -68,70 +68,79 @@ check_docker() {
 	shell=$(getent passwd "$user" | cut -d: -f7)
 
 	if ! command -v sudo >/dev/null; then
-		emit sudo fail required manual "sudo is not installed (as root: apt install sudo, then usermod -aG sudo $user)"
+		emit sudo fail required manual "sudo is missing. As root, run apt install sudo, then usermod -aG sudo $user."
 	elif id -nG "$user" | tr ' ' '\n' | grep -qxE 'sudo|admin|wheel'; then
-		emit sudo ok required manual "$user may use sudo"
+		emit sudo ok required manual "$user can use sudo."
 	else
-		emit sudo warn recommended manual "$user is not in the group sudo; the installation needs sudo rights"
+		emit sudo warn recommended manual "$user isn't in the group sudo. setup-system needs sudo rights once to install the helper script; if $user has them in another way, ignore this."
 	fi
 
 	# ADR 0007: sshd runs the forced command through the login shell
 	if [ "$shell" = /bin/bash ]; then
-		emit login-shell ok required auto "the login shell of $user is bash"
+		emit login-shell ok required auto "The login shell of $user is bash."
 	else
-		emit login-shell fail required auto "the login shell of $user is $shell, it must be /bin/bash"
+		emit login-shell fail required auto "The login shell of $user is $shell. The app runs its commands through it and needs /bin/bash."
 	fi
 
 	if [ -f "$home/.ssh/authorized_keys" ]; then
-		emit authorized-keys ok required auto "$home/.ssh/authorized_keys is there"
+		emit authorized-keys ok required auto "$home/.ssh/authorized_keys"
 	else
-		emit authorized-keys fail required auto "$home/.ssh/authorized_keys is missing"
+		emit authorized-keys fail required auto "$home/.ssh/authorized_keys is missing, so no one can sign in with a key."
 	fi
 
 	if id -nG "$user" | tr ' ' '\n' | grep -qx docker; then
-		emit docker-group ok required auto "$user is in the group docker"
+		emit docker-group ok required auto "$user is in the group docker."
 	else
-		emit docker-group fail required auto "$user is not in the group docker"
+		emit docker-group fail required auto "$user isn't in the group docker, so the app can't control the containers."
 	fi
 
 	files=$(compose_files "$folder")
 	if [ ! -d "$folder" ]; then
-		emit compose-file fail required manual "the folder $folder does not exist"
+		emit compose-file fail required manual "The folder $folder doesn't exist. Check the folder of the compose file."
 	elif [ -z "$files" ]; then
-		emit compose-file fail required manual "no compose file in $folder"
+		emit compose-file fail required manual "$folder has no compose file (compose.yaml or docker-compose.yml)."
 	elif [ "$(printf '%s\n' "$files" | grep -c .)" -gt 1 ]; then
-		emit compose-file fail required manual "more than one compose file in $folder: $(echo $files)"
+		emit compose-file fail required manual "$folder has more than one compose file ($(echo $files | sed 's/ /, /g')). Keep only one."
 	elif ls "$folder"/*compose.override.y*ml >/dev/null 2>&1; then
-		emit compose-file fail required manual "$folder has an override file; the app changes only $files"
+		emit compose-file fail required manual "$folder has an override file. The app writes new versions only into $files, so the override file can keep the old ones."
 	elif grep -q '^include:' "$folder/$files"; then
-		emit compose-file fail required manual "$files uses include; the app changes only $files"
+		emit compose-file fail required manual "$files uses include. The app writes new versions only into $files, not into the included files."
 	else
 		emit compose-file ok required manual "$folder/$files"
 	fi
 
 	if [ -n "$files" ] && [ "$(printf '%s\n' "$files" | grep -c .)" -eq 1 ]; then
 		# update.sh writes the new version into the image: line; the value of a variable is somewhere else
-		lines=$(grep -nE '^[[:space:]]*image:.*\$' "$folder/$files" | cut -d: -f1 | tr '\n' ' ' | sed 's/ $//')
+		lines=$(grep -nE '^[[:space:]]*image:.*\$' "$folder/$files" | cut -d: -f1 | tr '\n' ' ' | sed 's/ $//; s/ /, /g')
 		if [ -n "$lines" ]; then
-			emit image-tags fail required manual "image: with a variable in $files, line $lines; write the tag there"
+			case $lines in
+			*,*) lines="lines $lines take" ;;
+			*) lines="line $lines takes" ;;
+			esac
+			emit image-tags fail required manual "In $files, $lines the image from a variable. Write the image with its version directly into the image: line, the app changes it there."
 		else
-			emit image-tags ok required manual "every image: line in $files has a fixed tag"
+			emit image-tags ok required manual "No image: line in $files uses a variable."
 		fi
 	fi
 
-	if installed docker-ce; then
-		emit docker-ce ok recommended manual "Docker comes from docker-ce"
-	elif installed docker.io; then
-		emit docker-ce warn recommended manual "Docker comes from docker.io; the helper script warns only for docker-ce that all containers restart"
+	if ! command -v docker >/dev/null; then
+		emit docker fail required manual "Docker isn't installed. Install it from docker-ce, the official package of Docker."
 	else
-		emit docker-ce warn recommended manual "neither docker-ce nor docker.io is installed"
+		emit docker ok required manual "Docker is installed."
+		if installed docker-ce; then
+			emit docker-ce ok recommended manual "Docker comes from docker-ce."
+		elif installed docker.io; then
+			emit docker-ce warn recommended manual "Docker comes from docker.io. Before a system update restarts all containers, the app warns only for docker-ce."
+		else
+			emit docker-ce warn recommended manual "Docker isn't from docker-ce or docker.io. Before a system update restarts all containers, the app warns only for docker-ce."
+		fi
 	fi
 
 	if installed unattended-upgrades && apt-config dump | grep -q 'Unattended-Upgrade::Automatic-Reboot "true"' &&
 		apt-config dump | grep -q 'APT::Periodic::Unattended-Upgrade "1"'; then
-		emit unattended-upgrades ok recommended auto "unattended-upgrades runs and reboots"
+		emit unattended-upgrades ok recommended auto "unattended-upgrades installs updates and reboots when needed."
 	else
-		emit unattended-upgrades warn recommended auto "unattended-upgrades does not run or does not reboot; the app reboots this VM only when systems.json allows it"
+		emit unattended-upgrades warn recommended auto "unattended-upgrades is off or doesn't reboot the VM. The app reboots it only if you allow that for this VM."
 	fi
 }
 
@@ -143,40 +152,40 @@ apt_sources() {
 check_proxmox() {
 	local want=$1 login sources
 	if [ "$want" = pve ] && ! command -v pveversion >/dev/null 2>&1; then
-		emit system fail required none "this is not Proxmox VE"
+		emit system fail required none "This system isn't Proxmox VE. Check the address and the type of system."
 		return
 	fi
 	if [ "$want" = pbs ] && ! command -v proxmox-backup-manager >/dev/null 2>&1; then
-		emit system fail required none "this is not Proxmox Backup Server"
+		emit system fail required none "This system isn't Proxmox Backup Server. Check the address and the type of system."
 		return
 	fi
 
 	login=$(sshd -T 2>/dev/null | awk '$1 == "permitrootlogin" { print $2 }')
 	case $login in
-		yes|prohibit-password|without-password) emit root-login ok required manual "root may log in with a key" ;;
-		*) emit root-login fail required manual "sshd does not let root log in with a key (PermitRootLogin ${login:-unknown})" ;;
+		yes|prohibit-password|without-password) emit root-login ok required manual "root can sign in with a key." ;;
+		*) emit root-login fail required manual "root can't sign in with a key (PermitRootLogin ${login:-unknown}). Set PermitRootLogin to prohibit-password in /etc/ssh/sshd_config." ;;
 	esac
 
 	sources=$(apt_sources)
 	if printf '%s\n' "$sources" | grep -q 'enterprise\.proxmox\.com'; then
-		emit repositories fail required auto "the enterprise repository is on; without a subscription apt-get update fails with 401"
+		emit repositories fail required auto "The enterprise repository is on. Without a subscription, refreshing the package list fails."
 	elif ! printf '%s\n' "$sources" | grep -q "download\.proxmox\.com.* $want-no-subscription"; then
-		emit repositories fail required auto "the repository $want-no-subscription is missing"
+		emit repositories fail required auto "The repository $want-no-subscription is missing."
 	else
-		emit repositories ok required auto "$want-no-subscription is on, the enterprise repository off"
+		emit repositories ok required auto "$want-no-subscription is on, the enterprise repository is off."
 	fi
 
 	if [ "$want" = pve ]; then
 		if systemctl cat glances.service >/dev/null 2>&1; then
-			emit glances info info none "glances is installed and is checked after updates"
+			emit glances info info none "After each update, the app checks that glances is running."
 		else
-			emit glances info info none "glances is not installed and is not checked"
+			emit glances info info none "glances isn't installed, so the app doesn't check it."
 		fi
 		if [ -e /etc/pve/corosync.conf ]; then
-			emit cluster warn info none "this pve is part of a cluster, which the app does not support; VMs may move between nodes"
+			emit cluster warn info none "This pve is in a cluster. The app supports only a single host, and VMs can move to other nodes."
 		fi
 		if installed proxmox-backup-server; then
-			emit pbs-on-pve info info none "PBS runs on this host too; the helper script sees only pve here"
+			emit pbs-on-pve info info none "PBS also runs on this host. The app updates it together with pve, but checks only pve afterwards. Check that PBS is running after an update."
 		fi
 	fi
 }

@@ -102,7 +102,7 @@ export interface SetupCheckView {
 
 export type WudWatchersView = { watchers: string[] } | { error: WudError };
 
-export type ErrorCode = 'invalidRequest' | 'unknownSystem' | 'busy' | 'noUpdate' | 'notReady' | 'noReboot' | 'noCleanup' | 'noVmRestart' | 'noChanges' | 'licensesMissing' | 'invalidConfig' | 'appUpdateFailed';
+export type ErrorCode = 'invalidRequest' | 'unknownSystem' | 'busy' | 'noUpdate' | 'notReady' | 'noReboot' | 'noCleanup' | 'noPackageCleanup' | 'noVmRestart' | 'noChanges' | 'licensesMissing' | 'invalidConfig' | 'appUpdateFailed';
 
 // The open source licenses of the bundled packages, as the build wrote them.
 export interface LicensesView {
@@ -162,6 +162,35 @@ export function cleanupBlocker(v: SystemView): 'noCheck' | 'running' | 'afterReb
   if (check.autoremove?.failed) return 'listFailed';
   if (!check.autoremove?.packages.length) return 'nothing';
   if (!check.autoremove.packages.every(isKernelPackage)) return 'other';
+  return undefined;
+}
+
+// The package apt must never remove on each kind of system; the same as important_package in the helper script.
+export const IMPORTANT_PACKAGE: Record<SystemView['type'], string> = { pve: 'proxmox-ve', pbs: 'proxmox-backup-server', docker: 'docker-ce' };
+
+// Packages that must stay with any cleanup: the important one, the running kernel and the meta packages that bring new
+// kernels (linux-image-amd64, proxmox-default-kernel); the same rules as cmd_kernel_entfernen in the helper script.
+const mustStay = (v: SystemView, p: string) => {
+  const running = v.check?.result.kernel.running;
+  return (
+    p === IMPORTANT_PACKAGE[v.type] ||
+    /^linux-image-[a-z]/.test(p) ||
+    p === 'proxmox-default-kernel' ||
+    (!!running && (p.endsWith(`-${running}`) || p.endsWith(`-${running}-signed`)))
+  );
+};
+
+// Why „Nicht benötigte Pakete entfernen“ is not possible now; undefined when it is. Only for a list with more than
+// kernels; a list of kernels alone goes with „Alte Kernel entfernen“ (spec/capabilities/kernel-cleanup.md).
+export function packageCleanupBlocker(v: SystemView): 'noCheck' | 'running' | 'afterReboot' | 'listFailed' | 'nothing' | 'onlyKernels' | 'important' | undefined {
+  const check = v.check?.result;
+  if (!check) return 'noCheck';
+  if (check.applyRunning || check.vmRestartRunning) return 'running';
+  if (check.kernel.rebootPending) return 'afterReboot';
+  if (check.autoremove?.failed) return 'listFailed';
+  if (!check.autoremove?.packages.length) return 'nothing';
+  if (check.autoremove.packages.every(isKernelPackage)) return 'onlyKernels';
+  if (check.autoremove.packages.some((p) => mustStay(v, p))) return 'important';
   return undefined;
 }
 

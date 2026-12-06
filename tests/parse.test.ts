@@ -241,5 +241,9 @@ describe('old kernels (kernel-entfernen)', () => {
     expect(problemOf('kernel-entfernen', 1, 'Error: a system update is still running on this system')?.kind).toBe('applyBusy');
     expect(problemOf('kernel-entfernen', 1, 'Error: the newest kernel 7.0.14-31-pve is not running yet, reboot first')?.kind).toBe('cleanupNotYet');
     expect(problemOf('kernel-entfernen', 1, '== ergebnis ==\napt-exit=100')?.kind).toBe('cleanupFailed');
+    expect(problemOf('pakete-entfernen', 1, '== sperre ==\nabbruch=ja\nError: stopped, nothing removed')?.kind).toBe('packagesBlocked');
+    expect(problemOf('pakete-entfernen', 1, 'Error: the list of packages has changed since the check, nothing removed; check again')?.kind).toBe('packagesChanged');
+    expect(problemOf('pakete-entfernen', 1, 'Error: a system update is still running on this system')?.kind).toBe('applyBusy');
+    expect(problemOf('pakete-entfernen', 1, '== ergebnis ==\napt-exit=100')?.kind).toBe('packagesFailed');
   });
 });

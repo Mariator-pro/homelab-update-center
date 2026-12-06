@@ -164,6 +164,9 @@ export type ProblemKind =
   | 'cleanupBlocked' // autoremove would remove more than old kernels, or the running one; nothing removed
   | 'cleanupNotYet' // the newest kernel does not run yet
   | 'cleanupFailed' // apt-get autoremove failed
+  | 'packagesBlocked' // pakete-entfernen: the important package or the running kernel would go; nothing removed
+  | 'packagesChanged' // pakete-entfernen: the list differs from the confirmed one; nothing removed
+  | 'packagesFailed' // pakete-entfernen: apt-get autoremove failed
   | 'vmsBusy' // the VMs of pve are being restarted
   | 'vmRestartFailed' // a VM did not shut down or did not start again
   | 'vmRestartRefused' // the helper script did not start the restart (update running, night jobs of PBS)
@@ -229,6 +232,13 @@ export function problemOf(command: string, code: number | null, output: string):
     if (output.includes('system update is still running')) return { kind: 'applyBusy', ...base };
     if (output.includes('is not running yet')) return { kind: 'cleanupNotYet', ...base };
     return { kind: 'cleanupFailed', ...base };
+  }
+  if (command === 'pakete-entfernen') {
+    if (lines.includes('abbruch=ja')) return { kind: 'packagesBlocked', ...base };
+    if (output.includes('list of packages has changed')) return { kind: 'packagesChanged', ...base };
+    if (output.includes('system update is still running')) return { kind: 'applyBusy', ...base };
+    if (output.includes('is not running yet')) return { kind: 'cleanupNotYet', ...base };
+    return { kind: 'packagesFailed', ...base };
   }
   if (command === 'neustart') return { kind: 'rebootRefused', ...base };
   if (command === 'pruefen' && lines.includes('apt-get update: fehler')) return { kind: 'listFailed', ...base };

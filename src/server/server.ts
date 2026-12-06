@@ -12,7 +12,7 @@ import { writeRunLog } from '../core/runlog.ts';
 import { APP_KEY, runHelper, type RunResult } from '../core/ssh.ts';
 import { readToken, wudClient, wudWatchers } from '../core/wud.ts';
 import { COMMANDS, mayReboot, nightArg, pbsVmOf, type Command, type Config, type NightWindow, type System } from '../core/systems.ts';
-import { MAX_LINES, TOKEN_HASH, TOKEN_HEADER, withPageData, changesBlocker, cleanupBlocker, vmRestartBlocker, type AppUpdateView, type ErrorCode, type LicensesView, type PrefsView, type SetupCheckView, type SetupView, type StateView, type SystemView, type WudAnswer, type WudWatchersView, applyBlocker, autoCheckDue, rebootBlocker } from './api.ts';
+import { MAX_LINES, TOKEN_HASH, TOKEN_HEADER, withPageData, changesBlocker, cleanupBlocker, packageCleanupBlocker, vmRestartBlocker, type AppUpdateView, type ErrorCode, type LicensesView, type PrefsView, type SetupCheckView, type SetupView, type StateView, type SystemView, type WudAnswer, type WudWatchersView, applyBlocker, autoCheckDue, rebootBlocker } from './api.ts';
 
 export interface ServerOptions {
   paths: Paths;
@@ -152,9 +152,17 @@ const BLOCKERS: Partial<Record<Command, [(v: SystemView) => string | undefined, 
   neustart: [rebootBlocker, 'noReboot'],
   'vms-neustarten': [vmRestartBlocker, 'noVmRestart'],
   'kernel-entfernen': [cleanupBlocker, 'noCleanup'],
+  'pakete-entfernen': [packageCleanupBlocker, 'noPackageCleanup'],
   aenderungen: [changesBlocker, 'noChanges'],
   ausfuehren: [applyBlocker, 'notReady'],
 };
+
+// first 16 hex digits of SHA-256 over the package names, one per line, as packages_sum in the helper script
+export const packageSum = (packages: string[]) =>
+  createHash('sha256')
+    .update(packages.map((p) => `${p}\n`).join(''))
+    .digest('hex')
+    .slice(0, 16);
 
 // ADR 0001: the page loads only its own files, no other site may show it in a frame.
 const CSP = [
@@ -358,7 +366,7 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
       pushState();
       // a fresh check after a container update, a system update or a kernel removal that went through; after a
       // failed one its output stays on the page
-      if (['aktualisieren', 'ausfuehren', 'kernel-entfernen', 'vms-neustarten'].includes(command) && res.code === 0) startRun(system, 'pruefen');
+      if (['aktualisieren', 'ausfuehren', 'kernel-entfernen', 'pakete-entfernen', 'vms-neustarten'].includes(command) && res.code === 0) startRun(system, 'pruefen');
       if (command === 'neustart' && res.code === 0) {
         // back after the reboot: check it; after pve also the VMs, which reboot with it
         const others = system.type === 'pve' ? SYSTEMS.filter((s) => s.pve === system.id) : [];
@@ -481,7 +489,7 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
       return { text };
     },
     'POST /api/run': async (req) => {
-      const b = await body<{ system: string; command: string }>(req);
+      const b = await body<{ system: string; command: string; packages: string[] }>(req);
       const system = SYSTEMS.find((s) => s.id === b.system);
       if (!system) throw new HttpError(404, 'unknownSystem', 'No such system.');
       if (!(COMMANDS as readonly string[]).includes(b.command ?? '')) throw new HttpError(400, 'invalidRequest', 'Unknown command.');
@@ -491,7 +499,13 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
       const [blocker, code] = BLOCKERS[command] ?? [];
       const reason = blocker?.(v);
       if (reason && code) throw new HttpError(409, code, reason);
-      startRun(system, command, argsFor(system, command));
+      // other packages than kernels go only as the list the page showed in its question; the helper script compares
+      // the sum with a fresh dry run again
+      if (command === 'pakete-entfernen') {
+        const list = v.check!.result.autoremove!.packages;
+        if (!Array.isArray(b.packages) || b.packages.join('\n') !== list.join('\n')) throw new HttpError(409, 'noPackageCleanup', 'changed');
+        startRun(system, command, [packageSum(list)]);
+      } else startRun(system, command, argsFor(system, command));
     },
     // container update of one service; the version comes from the last check, never from the page
     'POST /api/update': async (req) => {
