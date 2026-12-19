@@ -124,7 +124,8 @@ describe('findings that never fit a kind of system', () => {
   });
 });
 
-describe('helper script, Lynis', () => {
+// runs the bash helper script, like tests/vm.test.ts, which vitest.config.ts leaves out on Windows
+describe.skipIf(process.platform === 'win32')('helper script, Lynis', () => {
   const text = readFileSync(join(ROOT, 'src/helper/update-center'), 'utf8');
   const fn = (start: string) => {
     const a = text.indexOf(start);
