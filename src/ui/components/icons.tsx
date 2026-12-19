@@ -80,6 +80,13 @@ export const RebootIcon = (p: Props) => (
   </Svg>
 );
 
+export const ShieldIcon = (p: Props) => (
+  <Svg {...p}>
+    <path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z" />
+    <path d="m9.5 12 2 2 3.5-3.5" />
+  </Svg>
+);
+
 export const AlertIcon = (p: Props) => (
   <Svg {...p}>
     <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />

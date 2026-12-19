@@ -1,4 +1,5 @@
 import { Chip, Spinner } from '@heroui/react';
+import { AlertIcon, ShieldIcon } from './icons.tsx';
 import type { Status } from '../status.ts';
 import { color, toneOf, type Tone } from '../tone.ts';
 import { usePrefs } from '../usePrefs.ts';
@@ -19,6 +20,28 @@ export function StatusChip({ status, rebooting, spinner }: { status: Status; reb
   return (
     <ToneChip tone={toneOf[status]} spinner={spinner}>
       {rebooting ? t.rebootingShort : t.status[status]}
+    </ToneChip>
+  );
+}
+
+// open security updates: red with a shield, never in place of the status
+export function SecurityChip({ count }: { count: number }) {
+  const { t } = usePrefs();
+  return (
+    <ToneChip tone="error">
+      <ShieldIcon size={12} />
+      {t.securityUpdates(count)}
+    </ToneChip>
+  );
+}
+
+// warnings of Lynis: yellow, something to look at, not an error (spec/capabilities/security-check.md)
+export function SecurityWarningChip({ count }: { count: number }) {
+  const { t } = usePrefs();
+  return (
+    <ToneChip tone="todo">
+      <AlertIcon size={12} />
+      {t.securityWarnings(count)}
     </ToneChip>
   );
 }

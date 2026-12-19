@@ -1,17 +1,18 @@
-import { Alert, Button, Card, Link, Spinner } from '@heroui/react';
+import { Alert, Button, Card, Chip, Link, Spinner, Tabs } from '@heroui/react';
 import { useState } from 'react';
 import { freshProbe, isKernelPackage, oldQemuVms, rebootable, type NewVersion, type SystemView } from '../../server/api.ts';
 import { freshChanges } from '../changes.ts';
 import { ChangesDialog } from '../components/ChangesDialog.tsx';
 import { CommandLine } from '../components/CommandLine.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
-import { StatusChip, ToneChip } from '../components/StatusChip.tsx';
+import { SecurityTab } from '../components/SecurityTab.tsx';
+import { SecurityChip, StatusChip, ToneChip } from '../components/StatusChip.tsx';
 import type { Tone } from '../tone.ts';
 import { StepBar } from '../components/StepBar.tsx';
-import { CheckIcon, CopyIcon } from '../components/icons.tsx';
+import { CheckIcon, CopyIcon, ShieldIcon } from '../components/icons.tsx';
 import { dateTime } from '../dates.ts';
 import { checkTimes, clock, commandLabel, failure, rebootSummary, type useRun } from '../run.ts';
-import { checkOk, containerStatus, containerUpdates, imageTag, majorUpdate, steps, systemStatus, type RowStatus, type Step } from '../status.ts';
+import { checkOk, containerStatus, containerUpdates, imageTag, majorUpdate, securityWarnings, steps, systemStatus, type RowStatus, type Step } from '../status.ts';
 import { dotClass } from '../tone.ts';
 import { useCopy } from '../useCopy.ts';
 import { usePrefs } from '../usePrefs.ts';
@@ -107,6 +108,7 @@ export function SystemPage({ s, run, setup }: { s: SystemView; run: ReturnType<t
   const probeFresh = freshProbe(s);
   const problem = failure(t, s);
   const busy = !!s.running || !!s.rebooting;
+  const warnings = securityWarnings(s);
   const [ask, setAsk] = useState<'ausfuehren' | 'neustart' | 'vms-neustarten' | 'kernel-entfernen' | 'pakete-entfernen'>();
   // the list the question for „Nicht benötigte Pakete entfernen“ shows, kept while it is open: the server removes only
   // this list, also when an automatic check comes in meanwhile
@@ -263,298 +265,341 @@ export function SystemPage({ s, run, setup }: { s: SystemView; run: ReturnType<t
       )}
       <ConfirmDialog open={ask === 'neustart'} title={t.rebootConfirmTitle(s.name)} confirm={t.reboot} onConfirm={() => run.start(s.id, 'neustart')} onClose={() => setAsk(undefined)} />
 
-      {/* one column: steps, System, the rest; from 56rem the steps over the full width, System beside the rest (FR-31) */}
-      <div className={`grid grid-cols-1 items-start gap-6 ${check ? '@4xl:grid-cols-[minmax(0,1fr)_18rem]' : ''}`}>
-        <div className={`min-w-0 ${check ? '@4xl:col-span-2' : ''}`}>
-          {quiet(s) ? (
-            <Card>
-              <Card.Content className="flex flex-row flex-wrap items-center gap-4">
-                {/* while „Prüfen“ runs, a spinner in place of the tick, as in the step bar */}
-                <span
-                  className={`flex size-10 shrink-0 items-center justify-center rounded-full ${s.running === 'pruefen' ? 'bg-accent/15' : openContainers ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'}`}
-                >
-                  {s.running === 'pruefen' ? <Spinner size="sm" aria-label={t.status.running} /> : <CheckIcon size={20} />}
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="font-semibold" aria-live="polite">
-                    {s.running === 'pruefen' ? t.checking : t.allUpToDate}
-                  </span>
-                  <span className="text-sm text-muted">{openContainers ? t.containersOpenHint(openContainers) : t.allUpToDateHint}</span>
-                </span>
-                <Button variant="outline" isDisabled={busy} onPress={() => onStep('pruefen')}>
-                  {commandLabel(t).pruefen}
-                </Button>
-              </Card.Content>
-            </Card>
-          ) : (
-            <StepBar s={s} busy={busy} onStep={onStep} onChanges={onChanges} />
-          )}
-        </div>
-        {check && (
-          <aside className="flex min-w-0 flex-col gap-6 @4xl:col-start-2 @4xl:row-start-2">
-            <Section title={t.systemTitle}>
-              {/* side by side like the other lists; in the narrow sidebar (@4xl) label above value, so long kernel versions stay on one line */}
-              <dl className={`${kv} @4xl:flex @4xl:flex-col @4xl:items-stretch @4xl:gap-3`}>
-                {check.version && (
-                  <div className={pair}>
-                    <dt className={dt}>{t.version[s.type]}</dt>
-                    <dd title={check.version}>{shortVersion(check.version)}</dd>
-                  </div>
+      {/* two tabs: Updates as before, Sicherheit with the findings of Lynis (spec/capabilities/security-check.md) */}
+      <Tabs defaultSelectedKey="updates">
+        <Tabs.ListContainer className="w-fit">
+          <Tabs.List aria-label={s.name}>
+            <Tabs.Tab id="updates">
+              {t.tabUpdates}
+              <Tabs.Indicator />
+            </Tabs.Tab>
+            <Tabs.Tab id="security">
+              <span className="flex items-center gap-1.5">
+                {t.tabSecurity}
+                {warnings > 0 && (
+                  <>
+                    <Chip size="sm" variant="soft" color="warning" aria-hidden>
+                      {warnings}
+                    </Chip>
+                    <span className="sr-only">{t.securityWarnings(warnings)}</span>
+                  </>
                 )}
-                <div className={pair}>
-                  <dt className={dt}>{t.kernel}</dt>
-                  <dd className="font-mono">{check.kernel.running}</dd>
-                </div>
-                {check.kernel.installed !== check.kernel.running && (
-                  <div className={pair}>
-                    <dt className={dt}>{t.kernelInstalled}</dt>
-                    <dd className="font-mono text-warning">{check.kernel.installed}</dd>
-                  </div>
-                )}
-                <div className={pair}>
-                  <dt className={dt}>{t.rebootLabel}</dt>
-                  <dd className={check.kernel.rebootPending ? 'text-warning' : ''}>{check.kernel.rebootPending ? t.rebootPendingShort : t.rebootNotNeeded}</dd>
-                </div>
-              </dl>
-              {check.autoremove && check.autoremove.packages.length > 0 && (
-                <div className="flex flex-col gap-1">
-                  <span className="text-muted">{check.autoremove.packages.every(isKernelPackage) ? t.cleanupList : t.packageCleanupList}</span>
-                  <pre className="font-mono text-xs">{check.autoremove.packages.join('\n')}</pre>
-                </div>
-              )}
-              {check.vms && (
-                <div className="flex flex-col gap-2 border-t border-separator pt-3">
-                  <span className="text-muted">{t.vms}</span>
-                  <ul className="flex flex-col gap-2">
-                    {check.vms.map((vm) => (
-                      <li key={vm.id} className="flex items-center gap-2.5">
-                        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dotClass[vm.status !== 'running' ? 'error' : vm.oldQemu ? 'todo' : 'ok']}`} />
-                        <span className="font-mono text-muted">{vm.id}</span>
-                        <span className="min-w-0 truncate">{vm.name}</span>
-                        {vm.status !== 'running' && <span className="text-danger">{t.vmState[vm.status] ?? vm.status}</span>}
-                        {vm.status === 'running' && vm.oldQemu && <span className="text-warning">{t.oldQemu}</span>}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </Section>
-          </aside>
-        )}
-        <div className="flex min-w-0 flex-col gap-6 @4xl:col-start-1 @4xl:row-start-2">
-          {!check && !s.running && (
-            <Section title={t.neverChecked}>
-              <p className="text-muted">{t.neverCheckedText}</p>
-            </Section>
-          )}
-
-          {check && (check.packages.length > 0 || !check.listUpdated || (probeFresh && probe)) && (
-            <Section title={t.packagesTitle} aside={t.updates(check.packages.length)}>
-              {!check.listUpdated && <p className="text-warning">{t.listOld}</p>}
-              {probeFresh && probe && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span>{t.probeSummary(probe.install, probe.remove)}</span>
-                  {probe.kernel && <ToneChip tone="todo">{t.newKernel}</ToneChip>}
-                  {probe.qemu && <ToneChip tone="todo">{t.newQemu}</ToneChip>}
-                  {probe.blocked && <ToneChip tone="error">{t.blocked(probe.reason)}</ToneChip>}
-                </div>
-              )}
-              {probeFresh && probe?.kernel && <p className="text-muted">{rebootable(s) ? t.rebootAfter : t.rebootAfterSelf}</p>}
-              {probeFresh && probe?.qemu && <p className="text-muted">{t.qemuAfter}</p>}
-              {/* with the line „Alle Pakete sind aktuell“ above, the sentence would stand twice */}
-              {check.packages.length === 0 ? (
-                !quiet(s) && <p className="text-muted">{t.noUpdates}</p>
+              </span>
+              <Tabs.Indicator />
+            </Tabs.Tab>
+          </Tabs.List>
+        </Tabs.ListContainer>
+        <Tabs.Panel id="updates" className="pt-4">
+          {/* one column: steps, System, the rest; from 56rem the steps over the full width, System beside the rest (FR-31) */}
+          <div className={`grid grid-cols-1 items-start gap-6 ${check ? '@4xl:grid-cols-[minmax(0,1fr)_18rem]' : ''}`}>
+            <div className={`min-w-0 ${check ? '@4xl:col-span-2' : ''}`}>
+              {quiet(s) ? (
+                <Card>
+                  <Card.Content className="flex flex-row flex-wrap items-center gap-4">
+                    {/* while „Prüfen“ runs, a spinner in place of the tick, as in the step bar */}
+                    <span
+                      className={`flex size-10 shrink-0 items-center justify-center rounded-full ${s.running === 'pruefen' ? 'bg-accent/15' : openContainers ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'}`}
+                    >
+                      {s.running === 'pruefen' ? <Spinner size="sm" aria-label={t.status.running} /> : <CheckIcon size={20} />}
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="font-semibold" aria-live="polite">
+                        {s.running === 'pruefen' ? t.checking : t.allUpToDate}
+                      </span>
+                      <span className="text-sm text-muted">{openContainers ? t.containersOpenHint(openContainers) : t.allUpToDateHint}</span>
+                    </span>
+                    <Button variant="outline" isDisabled={busy} onPress={() => onStep('pruefen')}>
+                      {commandLabel(t).pruefen}
+                    </Button>
+                  </Card.Content>
+                </Card>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full">
-                    <thead>
-                      <tr className="border-b border-default">
-                        <th className={th}>{t.pkg}</th>
-                        <th className={th}>{t.installed}</th>
-                        <th className={th}>{t.available}</th>
-                      </tr>
-                    </thead>
-                    <tbody className="font-mono text-xs">
-                      {check.packages.map((p) => (
-                        <tr key={p.name} className="border-b border-default/50 last:border-0">
-                          <td className={td}>{p.name}</td>
-                          <td className={td}>{p.from}</td>
-                          <td className={td}>{p.to}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <StepBar s={s} busy={busy} onStep={onStep} onChanges={onChanges} />
               )}
-              {probeFresh && probe && probe.lines.length > 0 && (
-                <details>
-                  <summary className="cursor-pointer text-muted">{t.probeLines}</summary>
-                  <pre className="mt-2 overflow-x-auto rounded bg-default p-3 font-mono text-xs">{probe.lines.join('\n')}</pre>
-                </details>
+            </div>
+            {check && (
+              <aside className="flex min-w-0 flex-col gap-6 @4xl:col-start-2 @4xl:row-start-2">
+                <Section title={t.systemTitle}>
+                  {/* side by side like the other lists; in the narrow sidebar (@4xl) label above value, so long kernel versions stay on one line */}
+                  <dl className={`${kv} @4xl:flex @4xl:flex-col @4xl:items-stretch @4xl:gap-3`}>
+                    {check.version && (
+                      <div className={pair}>
+                        <dt className={dt}>{t.version[s.type]}</dt>
+                        <dd title={check.version}>{shortVersion(check.version)}</dd>
+                      </div>
+                    )}
+                    <div className={pair}>
+                      <dt className={dt}>{t.kernel}</dt>
+                      <dd className="font-mono">{check.kernel.running}</dd>
+                    </div>
+                    {check.kernel.installed !== check.kernel.running && (
+                      <div className={pair}>
+                        <dt className={dt}>{t.kernelInstalled}</dt>
+                        <dd className="font-mono text-warning">{check.kernel.installed}</dd>
+                      </div>
+                    )}
+                    <div className={pair}>
+                      <dt className={dt}>{t.rebootLabel}</dt>
+                      <dd className={check.kernel.rebootPending ? 'text-warning' : ''}>{check.kernel.rebootPending ? t.rebootPendingShort : t.rebootNotNeeded}</dd>
+                    </div>
+                  </dl>
+                  {check.autoremove && check.autoremove.packages.length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      <span className="text-muted">{check.autoremove.packages.every(isKernelPackage) ? t.cleanupList : t.packageCleanupList}</span>
+                      <pre className="font-mono text-xs">{check.autoremove.packages.join('\n')}</pre>
+                    </div>
+                  )}
+                  {check.vms && (
+                    <div className="flex flex-col gap-2 border-t border-separator pt-3">
+                      <span className="text-muted">{t.vms}</span>
+                      <ul className="flex flex-col gap-2">
+                        {check.vms.map((vm) => (
+                          <li key={vm.id} className="flex items-center gap-2.5">
+                            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dotClass[vm.status !== 'running' ? 'error' : vm.oldQemu ? 'todo' : 'ok']}`} />
+                            <span className="font-mono text-muted">{vm.id}</span>
+                            <span className="min-w-0 truncate">{vm.name}</span>
+                            {vm.status !== 'running' && <span className="text-danger">{t.vmState[vm.status] ?? vm.status}</span>}
+                            {vm.status === 'running' && vm.oldQemu && <span className="text-warning">{t.oldQemu}</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </Section>
+              </aside>
+            )}
+            <div className="flex min-w-0 flex-col gap-6 @4xl:col-start-1 @4xl:row-start-2">
+              {!check && !s.running && (
+                <Section title={t.neverChecked}>
+                  <p className="text-muted">{t.neverCheckedText}</p>
+                </Section>
               )}
-            </Section>
-          )}
 
-          {check?.containers && (
-            <Section title={t.containers} aside={s.versions && !s.versions.error && t.versionsAt(clock(t, s.versions.at))}>
-              <div className="overflow-x-auto">
-                <table className="w-full">
-                  <thead>
-                    <tr className="border-b border-default">
-                      <th className={th}>{t.service}</th>
-                      <th className={th}>{t.image}</th>
-                      <th className={th}>{t.newVersion}</th>
-                      <th className={th}>{t.containerState}</th>
-                      <th className={th}>
-                        <span className="sr-only">{t.action}</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="text-xs">
-                    {check.containers.map((c) => {
-                      const v = s.versions?.services?.[c.service];
-                      const row = containerStatus(s, c);
-                      const last = s.updates[c.service];
-                      const isMajor = majorUpdate(c.image, v);
-                      const label =
-                        row === 'error' && last
-                          ? t.updateFailedAt(clock(t, last.at))
-                          : row === 'updates'
-                            ? v?.kind === 'image'
-                              ? t.newImage
-                              : isMajor
-                                ? t.newMajor
-                                : t.newVersionLabel
-                            : t.rowStatus[row];
-                      const canUpdate = !!v && v.kind !== 'current';
-                      return (
-                        <tr key={c.service} className="border-b border-default/50 last:border-0">
-                          <td className={`${td} font-mono`}>{c.service}</td>
-                          <td className={`${td} font-mono`}>
-                            <VersionLink label={c.image.split(':').pop() ?? c.image} href={v?.installedLink} />
-                          </td>
-                          <td className={td}>
-                            <NewVersionCell v={v} />
-                          </td>
-                          <td className={td}>
-                            <span className="flex flex-col items-start gap-1">
-                              <ToneChip tone={rowTone[row]}>{label}</ToneChip>
-                              {row === 'stopped' && <span className="text-muted">{c.status}</span>}
-                              {last?.code === 0 && <span className="text-muted">{t.updatedAt(clock(t, last.at))}</span>}
-                            </span>
-                          </td>
-                          <td className={`${td} w-px text-right whitespace-nowrap`}>
-                            {canUpdate && (
-                              // the service being updated: a spinner in its button (pending, not greyed out like the others)
-                              <Button
-                                size="sm"
-                                variant="primary"
-                                isPending={s.updating === c.service}
-                                isDisabled={busy && s.updating !== c.service}
-                                // a new major version asks first, with the link to its release notes
-                                onPress={() => {
-                                  if (!isMajor || v?.kind !== 'version') return run.update(s.id, c.service);
-                                  setMajor({ service: c.service, from: imageTag(c.image) ?? '', to: v.to, ...(v.link && { link: v.link }) });
-                                  setMajorOpen(true);
-                                }}
-                              >
-                                {s.updating === c.service && <Spinner size="sm" color="current" aria-label={t.status.running} />}
-                                {t.update}
-                              </Button>
-                            )}
-                          </td>
+              {check && (check.packages.length > 0 || !check.listUpdated || (probeFresh && probe)) && (
+                <Section title={t.packagesTitle} aside={t.updates(check.packages.length)}>
+                  {!check.listUpdated && <p className="text-warning">{t.listOld}</p>}
+                  {probeFresh && probe && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>{t.probeSummary(probe.install, probe.remove)}</span>
+                      {probe.security > 0 && <SecurityChip count={probe.security} />}
+                      {probe.kernel && <ToneChip tone="todo">{t.newKernel}</ToneChip>}
+                      {probe.qemu && <ToneChip tone="todo">{t.newQemu}</ToneChip>}
+                      {probe.blocked && <ToneChip tone="error">{t.blocked(probe.reason)}</ToneChip>}
+                    </div>
+                  )}
+                  {probeFresh && probe?.kernel && <p className="text-muted">{rebootable(s) ? t.rebootAfter : t.rebootAfterSelf}</p>}
+                  {probeFresh && probe?.qemu && <p className="text-muted">{t.qemuAfter}</p>}
+                  {/* with the line „Alle Pakete sind aktuell“ above, the sentence would stand twice */}
+                  {check.packages.length === 0 ? (
+                    !quiet(s) && <p className="text-muted">{t.noUpdates}</p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full">
+                        <thead>
+                          <tr className="border-b border-default">
+                            <th className={th}>{t.pkg}</th>
+                            <th className={th}>{t.installed}</th>
+                            <th className={th}>{t.available}</th>
+                            <th className={th}>{t.suite}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="font-mono text-xs">
+                          {/* security updates first, each group in the order of apt */}
+                          {[...check.packages.filter((p) => p.security), ...check.packages.filter((p) => !p.security)].map((p) => (
+                            <tr key={p.name} className="border-b border-default/50 last:border-0">
+                              <td className={td}>
+                                <span className="flex items-center gap-1.5">
+                                  {p.security && (
+                                    <span className="text-danger" role="img" aria-label={t.securityUpdate} title={t.securityUpdate}>
+                                      <ShieldIcon size={14} />
+                                    </span>
+                                  )}
+                                  {p.name}
+                                </span>
+                              </td>
+                              <td className={td}>{p.from}</td>
+                              <td className={td}>{p.to}</td>
+                              <td className={`${td} font-sans ${p.security ? 'text-danger' : 'text-muted'}`}>{p.suite}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {probeFresh && probe && probe.lines.length > 0 && (
+                    <details>
+                      <summary className="cursor-pointer text-muted">{t.probeLines}</summary>
+                      <pre className="mt-2 overflow-x-auto rounded bg-default p-3 font-mono text-xs">{probe.lines.join('\n')}</pre>
+                    </details>
+                  )}
+                </Section>
+              )}
+
+              {check?.containers && (
+                <Section title={t.containers} aside={s.versions && !s.versions.error && t.versionsAt(clock(t, s.versions.at))}>
+                  <div className="overflow-x-auto">
+                    <table className="w-full">
+                      <thead>
+                        <tr className="border-b border-default">
+                          <th className={th}>{t.service}</th>
+                          <th className={th}>{t.image}</th>
+                          <th className={th}>{t.newVersion}</th>
+                          <th className={th}>{t.containerState}</th>
+                          <th className={th}>
+                            <span className="sr-only">{t.action}</span>
+                          </th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              {s.versions?.error && <p className="text-xs text-warning">{t.wudError[s.versions.error]}</p>}
-            </Section>
-          )}
+                      </thead>
+                      <tbody className="text-xs">
+                        {check.containers.map((c) => {
+                          const v = s.versions?.services?.[c.service];
+                          const row = containerStatus(s, c);
+                          const last = s.updates[c.service];
+                          const isMajor = majorUpdate(c.image, v);
+                          const label =
+                            row === 'error' && last
+                              ? t.updateFailedAt(clock(t, last.at))
+                              : row === 'updates'
+                                ? v?.kind === 'image'
+                                  ? t.newImage
+                                  : isMajor
+                                    ? t.newMajor
+                                    : t.newVersionLabel
+                                : t.rowStatus[row];
+                          const canUpdate = !!v && v.kind !== 'current';
+                          return (
+                            <tr key={c.service} className="border-b border-default/50 last:border-0">
+                              <td className={`${td} font-mono`}>{c.service}</td>
+                              <td className={`${td} font-mono`}>
+                                <VersionLink label={c.image.split(':').pop() ?? c.image} href={v?.installedLink} />
+                              </td>
+                              <td className={td}>
+                                <NewVersionCell v={v} />
+                              </td>
+                              <td className={td}>
+                                <span className="flex flex-col items-start gap-1">
+                                  <ToneChip tone={rowTone[row]}>{label}</ToneChip>
+                                  {row === 'stopped' && <span className="text-muted">{c.status}</span>}
+                                  {last?.code === 0 && <span className="text-muted">{t.updatedAt(clock(t, last.at))}</span>}
+                                </span>
+                              </td>
+                              <td className={`${td} w-px text-right whitespace-nowrap`}>
+                                {canUpdate && (
+                                  // the service being updated: a spinner in its button (pending, not greyed out like the others)
+                                  <Button
+                                    size="sm"
+                                    variant="primary"
+                                    isPending={s.updating === c.service}
+                                    isDisabled={busy && s.updating !== c.service}
+                                    // a new major version asks first, with the link to its release notes
+                                    onPress={() => {
+                                      if (!isMajor || v?.kind !== 'version') return run.update(s.id, c.service);
+                                      setMajor({ service: c.service, from: imageTag(c.image) ?? '', to: v.to, ...(v.link && { link: v.link }) });
+                                      setMajorOpen(true);
+                                    }}
+                                  >
+                                    {s.updating === c.service && <Spinner size="sm" color="current" aria-label={t.status.running} />}
+                                    {t.update}
+                                  </Button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {s.versions?.error && <p className="text-xs text-warning">{t.wudError[s.versions.error]}</p>}
+                </Section>
+              )}
 
-          {(s.apply || check?.lastApply) && (
-            <Section title={t.applyTitle}>
-              {s.apply ? (
-                <>
-                  <dl className={kv}>
-                    <dt className={dt}>{t.result}</dt>
-                    <dd className={s.apply.result.aptExit === 0 ? 'text-success' : 'text-danger'}>{s.apply.result.aptExit === 0 ? t.applyOk : t.applyFailedShort}</dd>
-                    <dt className={dt}>{t.when}</dt>
-                    <dd>{dateTime(s.apply.at, t.locale)}</dd>
-                    {s.apply.result.log && (
-                      <>
+              {(s.apply || check?.lastApply) && (
+                <Section title={t.applyTitle}>
+                  {s.apply ? (
+                    <>
+                      <dl className={kv}>
+                        <dt className={dt}>{t.result}</dt>
+                        <dd className={s.apply.result.aptExit === 0 ? 'text-success' : 'text-danger'}>{s.apply.result.aptExit === 0 ? t.applyOk : t.applyFailedShort}</dd>
+                        <dt className={dt}>{t.when}</dt>
+                        <dd>{dateTime(s.apply.at, t.locale)}</dd>
+                        {s.apply.result.log && (
+                          <>
+                            <dt className={dt}>{t.aptLogLabel}</dt>
+                            <dd className="min-w-0">
+                              <CopyPath path={s.apply.result.log} />
+                            </dd>
+                          </>
+                        )}
+                      </dl>
+                      <div className="flex flex-wrap gap-2">
+                        {Object.entries(s.apply.result.checks).map(([key, value]) => {
+                          const ok = checkOk(key, value);
+                          const [good, bad] = t.afterCheck[key] ?? [`${key}: ${value}`, `${key}: ${value}`];
+                          return (
+                            <ToneChip key={key} tone={ok ? 'ok' : 'error'}>
+                              {ok ? '✓' : '✗'} {ok ? good : bad}
+                            </ToneChip>
+                          );
+                        })}
+                      </div>
+                      <div>
+                        <p className="text-muted">{s.apply.result.configFiles.length ? t.configFiles : t.noConfigFiles}</p>
+                        {s.apply.result.configFiles.length > 0 && <pre className="font-mono text-xs">{s.apply.result.configFiles.join('\n')}</pre>}
+                      </div>
+                      {s.apply.result.checkLines.length > 0 && <pre className="overflow-x-auto font-mono text-xs">{s.apply.result.checkLines.join('\n')}</pre>}
+                    </>
+                  ) : (
+                    check?.lastApply && (
+                      <dl className={kv}>
+                        <dt className={dt}>{t.result}</dt>
+                        <dd className={check.lastApply.exit === '0' ? 'text-success' : check.lastApply.exit ? 'text-danger' : 'text-warning'}>{t.lastApplyResult(check.lastApply.exit)}</dd>
+                        {lastApplyAt && (
+                          <>
+                            <dt className={dt}>{t.when}</dt>
+                            <dd>{dateTime(lastApplyAt, t.locale)}</dd>
+                          </>
+                        )}
                         <dt className={dt}>{t.aptLogLabel}</dt>
                         <dd className="min-w-0">
-                          <CopyPath path={s.apply.result.log} />
+                          <CopyPath path={check.lastApply.log} />
                         </dd>
-                      </>
-                    )}
-                  </dl>
-                  <div className="flex flex-wrap gap-2">
-                    {Object.entries(s.apply.result.checks).map(([key, value]) => {
-                      const ok = checkOk(key, value);
-                      const [good, bad] = t.afterCheck[key] ?? [`${key}: ${value}`, `${key}: ${value}`];
-                      return (
-                        <ToneChip key={key} tone={ok ? 'ok' : 'error'}>
-                          {ok ? '✓' : '✗'} {ok ? good : bad}
-                        </ToneChip>
-                      );
-                    })}
-                  </div>
-                  <div>
-                    <p className="text-muted">{s.apply.result.configFiles.length ? t.configFiles : t.noConfigFiles}</p>
-                    {s.apply.result.configFiles.length > 0 && <pre className="font-mono text-xs">{s.apply.result.configFiles.join('\n')}</pre>}
-                  </div>
-                  {s.apply.result.checkLines.length > 0 && <pre className="overflow-x-auto font-mono text-xs">{s.apply.result.checkLines.join('\n')}</pre>}
-                </>
-              ) : (
-                check?.lastApply && (
-                  <dl className={kv}>
-                    <dt className={dt}>{t.result}</dt>
-                    <dd className={check.lastApply.exit === '0' ? 'text-success' : check.lastApply.exit ? 'text-danger' : 'text-warning'}>{t.lastApplyResult(check.lastApply.exit)}</dd>
-                    {lastApplyAt && (
-                      <>
-                        <dt className={dt}>{t.when}</dt>
-                        <dd>{dateTime(lastApplyAt, t.locale)}</dd>
-                      </>
-                    )}
-                    <dt className={dt}>{t.aptLogLabel}</dt>
-                    <dd className="min-w-0">
-                      <CopyPath path={check.lastApply.log} />
-                    </dd>
-                  </dl>
-                )
-              )}
-            </Section>
-          )}
-          <Card>
-            <Card.Content className="text-sm">
-              <details open={busy || undefined}>
-                <summary className="cursor-pointer font-semibold">
-                  {t.output}
-                  {s.lastRun && !s.running && (
-                    <span className="font-normal text-muted">
-                      {' · '}
-                      {t.lastRun(commandLabel(t)[s.lastRun.command], clock(t, s.lastRun.at))}
-                      {s.lastRun.log && (
-                        <>
-                          , {t.log} <span className="font-mono">{s.lastRun.log}</span>
-                        </>
-                      )}
-                    </span>
+                      </dl>
+                    )
                   )}
-                </summary>
-                {s.output.length === 0 && !s.running ? (
-                  <p className="mt-2 text-muted">{t.noOutput}</p>
-                ) : (
-                  <pre className="mt-2 max-h-96 overflow-auto rounded bg-default p-3 font-mono text-xs whitespace-pre-wrap">{s.output.join('\n')}</pre>
-                )}
-              </details>
-            </Card.Content>
-          </Card>
-        </div>
-      </div>
+                </Section>
+              )}
+              <Card>
+                <Card.Content className="text-sm">
+                  <details open={busy || undefined}>
+                    <summary className="cursor-pointer font-semibold">
+                      {t.output}
+                      {s.lastRun && !s.running && (
+                        <span className="font-normal text-muted">
+                          {' · '}
+                          {t.lastRun(commandLabel(t)[s.lastRun.command], clock(t, s.lastRun.at))}
+                          {s.lastRun.log && (
+                            <>
+                              , {t.log} <span className="font-mono">{s.lastRun.log}</span>
+                            </>
+                          )}
+                        </span>
+                      )}
+                    </summary>
+                    {s.output.length === 0 && !s.running ? (
+                      <p className="mt-2 text-muted">{t.noOutput}</p>
+                    ) : (
+                      <pre className="mt-2 max-h-96 overflow-auto rounded bg-default p-3 font-mono text-xs whitespace-pre-wrap">{s.output.join('\n')}</pre>
+                    )}
+                  </details>
+                </Card.Content>
+              </Card>
+            </div>
+          </div>
+        </Tabs.Panel>
+        <Tabs.Panel id="security" className="pt-4">
+          <SecurityTab s={s} busy={busy} setup={setup} onCheck={() => run.start(s.id, 'sicherheit')} onAccept={(key, yes) => run.accept(s.id, key, yes)} />
+        </Tabs.Panel>
+      </Tabs>
     </>
   );
 }

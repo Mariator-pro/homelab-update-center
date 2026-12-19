@@ -9,6 +9,7 @@ export interface Paths {
   server: string; // address with start key and process ID of the running server
   logs: string; // one Markdown log per run
   settings: string; // settings.json: choices made in the interface under "ui" (language, light or dark, collapsed sidebar)
+  lynis: string; // lynis.json: the findings of Lynis accepted per system
   config: string; // systems.json: the systems, What's Up Docker and the PBS night (ADR 0021)
   wudToken: string; // What's Up Docker token, encrypted for this user with DPAPI (Windows only)
 }
@@ -25,6 +26,7 @@ export function paths(root = DATA_ROOT): Paths {
     server: join(root, 'server.json'),
     logs: join(root, 'logs'),
     settings: join(root, 'settings.json'),
+    lynis: join(root, 'lynis.json'),
     config: join(root, 'systems.json'),
     wudToken: join(root, 'wud-token.dpapi'),
   };

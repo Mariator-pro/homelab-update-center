@@ -26,6 +26,13 @@ HELPER=/usr/local/sbin/update-center
 SETUP=/usr/local/sbin/update-center-setup
 CONF=/etc/update-center.conf
 COMPOSE_NAMES="compose.yaml compose.yml docker-compose.yaml docker-compose.yml"
+# Lynis runs through the timer of its Debian package, which runs every night; this file makes it weekly
+# (spec/capabilities/security-check.md). The random delay of 30 minutes from the package stays.
+LYNIS_DROPIN=/etc/systemd/system/lynis.timer.d/weekly.conf
+LYNIS_WEEKLY='[Timer]
+OnCalendar=
+OnCalendar=Sun *-*-* 05:00:00
+Persistent=true'
 
 fail() {
 	echo "Error: $1" >&2
@@ -142,6 +149,18 @@ check_docker() {
 	else
 		emit unattended-upgrades warn recommended auto "unattended-upgrades is off or doesn't reboot the VM. The app reboots it only if you allow that for this VM."
 	fi
+	check_lynis
+}
+
+# the same on every kind of system
+check_lynis() {
+	if ! installed lynis; then
+		emit lynis warn recommended auto "Lynis isn't installed. Once it is, the app shows its security check of this system."
+	elif [ "$(cat "$LYNIS_DROPIN" 2>/dev/null)" != "$LYNIS_WEEKLY" ]; then
+		emit lynis warn recommended auto "Lynis doesn't run weekly. Without $LYNIS_DROPIN its timer runs every night."
+	else
+		emit lynis ok recommended auto "Lynis checks this system every Sunday at 05:00."
+	fi
 }
 
 # the enabled package sources as apt sees them, one "site component" per line
@@ -188,6 +207,7 @@ check_proxmox() {
 			emit pbs-on-pve info info none "PBS also runs on this host. The app updates it together with pve, but checks only pve afterwards. Check that PBS is running after an update."
 		fi
 	fi
+	check_lynis
 }
 
 # check docker FOLDER USER or check pve|pbs; exit code 1 when a required point fails
@@ -258,6 +278,17 @@ fix_point() {
 				} > /etc/apt/sources.list.d/update-center-no-subscription.sources
 			fi
 			;;
+		lynis)
+			ask "Install Lynis and let it check this system every Sunday at 05:00? It only reads and changes nothing."
+			installed lynis || as_root apt-get install -y lynis
+			tmp=$(mktemp)
+			printf '%s\n' "$LYNIS_WEEKLY" > "$tmp"
+			as_root install -d -m 755 "${LYNIS_DROPIN%/*}"
+			as_root install -o root -g root -m 644 "$tmp" "$LYNIS_DROPIN"
+			rm "$tmp"
+			as_root systemctl daemon-reload
+			as_root systemctl restart lynis.timer
+			;;
 		*) fail "this point has no fix of its own; do what its message says" 2 ;;
 	esac
 	echo "done: $point"
@@ -311,6 +342,16 @@ drop_key_lines() {
 	echo "app key removed from $ak"
 }
 
+# the weekly setting of Lynis goes, Lynis itself stays (it may have been there before the app)
+drop_lynis_weekly() {
+	[ -e "$LYNIS_DROPIN" ] || return 0
+	as_root rm -f "$LYNIS_DROPIN"
+	as_root rmdir "${LYNIS_DROPIN%/*}" 2>/dev/null || true
+	as_root systemctl daemon-reload
+	as_root systemctl restart lynis.timer 2>/dev/null || true
+	echo "$LYNIS_DROPIN removed; Lynis stays installed and runs every night again (apt-get remove lynis takes it off)"
+}
+
 uninstall() {
 	local type=$1 dir
 	units_idle
@@ -320,10 +361,12 @@ uninstall() {
 		drop_key_lines "$HOME/.ssh/authorized_keys"
 		rm -f "$dir/update.sh"
 		sudo rm -f "$HELPER" "$SETUP" "$CONF" /etc/sudoers.d/update-center
+		drop_lynis_weekly
 	else
 		[ "$(id -u)" -eq 0 ] || fail "run this as root"
 		if [ "$type" = pve ]; then drop_key_lines /etc/pve/priv/authorized_keys; else drop_key_lines /root/.ssh/authorized_keys; fi
 		rm -f "$HELPER" "$SETUP"
+		drop_lynis_weekly
 	fi
 	echo "--- done: the Update Center is off this system"
 }

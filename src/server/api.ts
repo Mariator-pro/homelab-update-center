@@ -64,6 +64,7 @@ export interface SystemView {
   changes?: { at: string; list: Changes[] }; // changelogs of the open packages, from the last „Änderungen“
   apply?: { at: string; code: number | null; result: ApplyResult }; // last system update
   versions?: { at: string; services?: Record<string, NewVersion>; error?: WudError }; // from What's Up Docker, Docker VMs only
+  lynisAccepted?: Record<string, string>; // findings of Lynis the user accepted: key and when (lynis.json)
 }
 
 export interface StateView {

@@ -74,6 +74,8 @@ Every system needs the helper script, which is the only thing the app key may st
 2. `setup-system` first lists what the system still needs and stops while a required point is open. Fix such a point with `setup-system USER@HOST fix POINT` (it asks first), then run the command from step 1 again.
 3. Back in the assistant, select “Check”. With its own key, the app looks at what is still missing and shows the command for each open point. A system is ready when no required point is open; recommended points are notes you may leave.
 
+The recommended point “Weekly security check” installs Lynis from Debian with `setup-system USER@HOST fix lynis` and lets it check the system every Sunday at 05:00. It only reads, and the app shows its findings in the tab “Security” of the system.
+
 When you manage your systems later, a saved system whose address, user and type stay the same needs no new check.
 
 All options of `setup-system` are in [Command line](command-line.md).

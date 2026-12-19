@@ -59,10 +59,26 @@ describe('parseCheck', () => {
     const r = parseCheck(PVE_CHECK);
     expect(r.listUpdated).toBe(true);
     expect(r.packages).toHaveLength(3);
-    expect(r.packages[1]).toEqual({ name: 'pve-manager', from: '9.2.28', to: '9.2.32' });
+    expect(r.packages[1]).toEqual({ name: 'pve-manager', from: '9.2.28', to: '9.2.32', suite: 'stable', security: false });
     expect(r.kernel).toEqual({ running: '7.0.14-29-pve', installed: '7.0.14-29-pve', rebootPending: false });
     expect(r.version).toMatch(/^pve-manager\/9\.2\.28/);
     expect(r.containers).toBeUndefined();
+  });
+
+  it('marks packages from a security suite, also when apt lists more than one suite', () => {
+    const r = parseCheck(
+      [
+        '== pakete ==',
+        'zstd/stable-security 1.5.7+dfsg-1+deb13u1 amd64 [upgradable from: 1.5.7+dfsg-1]',
+        'openssl/trixie,trixie-security 3.5.1-1+deb13u1 amd64 [upgradable from: 3.5.1-1]',
+        'docker-ce/trixie 5:29.1.3-1~debian.13~trixie amd64 [upgradable from: 5:29.1.2-1~debian.13~trixie]',
+      ].join('\n'),
+    );
+    expect(r.packages.map((p) => [p.name, p.suite, p.security])).toEqual([
+      ['zstd', 'stable-security', true],
+      ['openssl', 'trixie-security', true],
+      ['docker-ce', 'trixie', false],
+    ]);
   });
 
   it('reads the checksum of the helper script, which older ones do not report', () => {
@@ -89,9 +105,24 @@ describe('parseCheck', () => {
 describe('parseProbe', () => {
   it('reads the summary on PBS', () => {
     const r = parseProbe(PBS_PROBE);
-    expect(r).toMatchObject({ install: 2, remove: 0, kernel: true, qemu: false, blocked: false });
+    expect(r).toMatchObject({ install: 2, remove: 0, kernel: true, qemu: false, security: 0, blocked: false });
     expect(r.lines).toHaveLength(2);
     expect(r.reason).toBeUndefined();
+  });
+
+  it('counts the packages it installs from a security suite, not those whose label only says Security', () => {
+    const r = parseProbe(
+      [
+        '== probe ==',
+        'Inst zstd [1.5.7+dfsg-1] (1.5.7+dfsg-1+deb13u1 Debian-Security:13/stable-security [amd64])',
+        'Inst openssl [3.5.1-1] (3.5.1-1+deb13u1 Debian:13.2/stable, Debian-Security:13/stable-security [amd64])',
+        'Inst libssl3t64 [3.5.1-1] (3.5.1-1+deb13u1 Debian-Security:trixie-security [amd64])',
+        'Inst pve-manager [9.2.28] (9.2.32 Proxmox Debian Repository:stable [all])',
+        'Inst my-tool [1] (2 Security-Tools:stable [all])',
+        'Remv old-security-thing [1]',
+      ].join('\n'),
+    );
+    expect(r.security).toBe(3);
   });
 
   it('reads a blocked update with its reason', () => {

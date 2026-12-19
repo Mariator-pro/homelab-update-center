@@ -180,6 +180,7 @@ describe('helper script, aktualisieren', () => {
     expect(helper('vms-neustarten 100').status).toBe(2);
     expect(helper('aenderungen sudo').status).toBe(2);
     expect(helper('einrichtung-pruefen docker /tmp').status).toBe(2);
+    expect(helper('sicherheit jetzt').status).toBe(2);
     // PBS night and PBS VM from systems.json: only in this form
     expect(helper('neustart nacht 0430-0330').status).toBe(2);
     expect(helper('neustart nacht 330-430').status).toBe(2);
@@ -198,6 +199,7 @@ describe('helper script, aktualisieren', () => {
     expect(helper('pakete-entfernen 0123456789abcdef').status).toBe(3);
     expect(helper('vms-neustarten').status).toBe(3);
     expect(helper('aenderungen').status).toBe(3);
+    expect(helper('sicherheit').status).toBe(3);
     expect(helper('einrichtung-pruefen').status).toBe(3);
     expect(helper('neustart nacht 0330-0430').status).toBe(3);
     expect(helper('vms-neustarten pbs 103 nacht 0330-0430').status).toBe(3);
@@ -567,7 +569,9 @@ describe('update-center-setup', () => {
     writeFileSync(join(tmp, '.ssh', 'authorized_keys'), '');
     const ok = check(['docker', join(tmp, 'compose'), 'anna'], dockerUser, { 'compose.yaml': COMPOSE });
     expect(ok.status).toBe(0);
-    expect(Object.values(ok.points).every((l) => l.includes('status=ok'))).toBe(true);
+    // Lynis is only recommended, and its weekly setting lies outside the test folder
+    expect(ok.points.lynis).toContain('status=warn need=recommended fix=auto');
+    expect(Object.entries(ok.points).every(([k, l]) => k === 'lynis' || l.includes('status=ok'))).toBe(true);
     const bad = check(['docker', join(tmp, 'compose'), 'anna'], dockerUser, { 'compose.yaml': COMPOSE.replace('uptime-kuma:2', 'uptime-kuma:${TAG}') });
     expect(bad.status).toBe(1);
     expect(bad.points['image-tags']).toContain('status=fail need=required fix=manual msg=In compose.yaml, line 3 takes the image from a variable.');
@@ -602,6 +606,24 @@ describe('update-center-setup', () => {
     const good = pve('http://download.proxmox.com/debian/pve pve-no-subscription\\n');
     expect(good.repositories).toContain('status=ok');
     expect(good['root-login']).toContain('status=ok');
+  });
+
+  it('wants Lynis installed and weekly, the same on every kind of system', () => {
+    const vars = text.slice(text.indexOf('LYNIS_DROPIN='), text.indexOf("Persistent=true'\n") + "Persistent=true'\n".length);
+    const bin = join(tmp, 'bin');
+    const dropin = join(tmp, 'weekly.conf');
+    spawnSync('mkdir', ['-p', bin]);
+    const lynis = (installed: boolean) => {
+      writeFileSync(join(bin, 'dpkg-query'), `#!/bin/bash\n${installed ? 'echo "install ok installed"' : 'exit 0'}\n`);
+      chmodSync(join(bin, 'dpkg-query'), 0o755);
+      const script = `${vars}\nLYNIS_DROPIN=${dropin}\n${fn('emit() {')}\n${fn('installed() {')}\n${fn('check_lynis() {')}\ncheck_lynis`;
+      return spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${bin}:/usr/bin:/bin` } }).stdout;
+    };
+    expect(lynis(false)).toContain("check=lynis status=warn need=recommended fix=auto msg=Lynis isn't installed.");
+    expect(lynis(true)).toContain("msg=Lynis doesn't run weekly.");
+    // the file as fix lynis writes it
+    writeFileSync(dropin, '[Timer]\nOnCalendar=\nOnCalendar=Sun *-*-* 05:00:00\nPersistent=true\n');
+    expect(lynis(true)).toContain('check=lynis status=ok');
   });
 
   it('takes only a public SSH key from app-key.pub', () => {

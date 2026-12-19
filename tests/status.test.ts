@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CheckResult, ProbeResult } from '../src/core/parse.ts';
 import { autoCheckDue, type SystemView } from '../src/server/api.ts';
-import { containerStatus, imageTag, majorUpdate, nextStep, steps, summarize, systemStatus } from '../src/ui/status.ts';
+import { containerStatus, imageTag, majorUpdate, nextStep, securityUpdates, steps, summarize, systemStatus } from '../src/ui/status.ts';
 
 const now = new Date();
 const ago = (min: number) => new Date(now.getTime() - min * 60_000).toISOString();
@@ -11,14 +11,14 @@ function check(o: Partial<CheckResult> = {}): CheckResult {
 }
 
 function probe(o: Partial<ProbeResult> = {}): ProbeResult {
-  return { install: 1, remove: 0, kernel: false, qemu: false, blocked: false, lines: [], ...o };
+  return { install: 1, remove: 0, kernel: false, qemu: false, security: 0, blocked: false, lines: [], ...o };
 }
 
 function system(o: Partial<SystemView> = {}): SystemView {
   return { id: 'pve', name: 'Proxmox VE', type: 'pve', host: '192.0.2.21', user: 'root', rebootable: true, updates: {}, output: [], ...o };
 }
 
-const pkg = { name: 'pve-manager', from: '9.2.32', to: '9.2.33' };
+const pkg = { name: 'pve-manager', from: '9.2.32', to: '9.2.33', suite: 'stable', security: false };
 
 describe('status of a system', () => {
   it('is not checked before the first check', () => {
@@ -150,7 +150,7 @@ describe('old kernels', () => {
   });
 
   it('stays possible while packages are open, but the update is the main button', () => {
-    const s = at({ packages: [{ name: 'sudo', from: '1', to: '2' }], autoremove: { packages: old, failed: false } });
+    const s = at({ packages: [{ name: 'sudo', from: '1', to: '2', suite: 'stable', security: false }], autoremove: { packages: old, failed: false } });
     expect(nextStep(s)).toBe('probe');
     expect(steps(s).at(-1)).toEqual({ step: 'kernel-entfernen', state: 'ready' });
   });
@@ -301,5 +301,13 @@ describe('new major version', () => {
     expect(imageTag('reg.example:5000/app:1.2')).toBe('1.2');
     expect(imageTag('reg.example:5000/app')).toBeUndefined();
     expect(imageTag('postgres:18.7@sha256:abc')).toBe('18.7');
+  });
+});
+
+describe('security updates', () => {
+  it('counts the open packages from a security suite', () => {
+    expect(securityUpdates(system())).toBe(0);
+    const zstd = { name: 'zstd', from: '1', to: '2', suite: 'stable-security', security: true };
+    expect(securityUpdates(system({ check: { at: ago(5), result: check({ packages: [pkg, zstd] }) } }))).toBe(1);
   });
 });

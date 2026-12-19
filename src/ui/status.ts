@@ -1,5 +1,6 @@
 // One status per system and per row, and the next step (spec/capabilities/status-and-steps.md). No texts here:
 // the page maps the keys to texts.ts.
+import { shownFindings } from '../core/lynis.ts';
 import type { Container } from '../core/parse.ts';
 import { applyBlocker, cleanupBlocker, freshProbe, isKernelPackage, packageCleanupBlocker, oldQemuVms, rebootable, rebootBlocker, vmRestartBlocker, type NewVersion, type SystemView } from '../server/api.ts';
 
@@ -25,6 +26,18 @@ export const containerUpdates = (s: SystemView) =>
     const v = s.versions?.services?.[c.service];
     return v && v.kind !== 'current';
   }).length;
+
+// open packages from a security suite, after the last check
+export const securityUpdates = (s: SystemView) => (s.check?.result.packages ?? []).filter((p) => p.security).length;
+
+// the findings of Lynis the page shows, without those that never fit this kind of system or that the user accepted
+export const lynisFindings = (s: SystemView) => {
+  const report = s.check?.result.lynis?.report;
+  return report && shownFindings(s.type, report, s.lynisAccepted);
+};
+
+// warnings of Lynis after the last check, for the chip on the card and the tab
+export const securityWarnings = (s: SystemView) => lynisFindings(s)?.warnings.length ?? 0;
 
 export function errorReason(s: SystemView): ErrorReason | undefined {
   if (failed(s.lastRun)) return 'run';

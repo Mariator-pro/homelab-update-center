@@ -101,7 +101,7 @@ describe('freshChanges', () => {
 });
 
 describe('releaseNotes', () => {
-  const pkg = (name: string, from: string, to: string) => ({ at: '2026-11-27T10:00:00.000Z', result: check({ packages: [{ name, from, to }] }) });
+  const pkg = (name: string, from: string, to: string) => ({ at: '2026-11-27T10:00:00.000Z', result: check({ packages: [{ name, from, to, suite: 'stable', security: false }] }) });
 
   it('links the release notes when the first two numbers of the main package change', () => {
     expect(releaseNotes(system({ check: pkg('pve-manager', '9.1.4', '9.2.1') }))).toEqual({ product: 'pve', version: '9.2', url: 'https://pve.proxmox.com/wiki/Roadmap' });
@@ -117,13 +117,13 @@ describe('releaseNotes', () => {
 
 describe('changesBlocker', () => {
   const at = '2026-11-27T10:00:00.000Z';
-  const open = check({ packages: [{ name: 'sudo', from: '1', to: '2' }] });
+  const open = check({ packages: [{ name: 'sudo', from: '1', to: '2', suite: 'stable', security: false }] });
 
   it('needs a check with open packages and a dry run after it', () => {
     expect(changesBlocker(system())).toBe('noCheck');
     expect(changesBlocker(system({ check: { at, result: check() } }))).toBe('nothing');
     expect(changesBlocker(system({ check: { at, result: open } }))).toBe('noProbe');
-    const probe = { install: 1, remove: 0, kernel: false, qemu: false, blocked: false, lines: [] };
+    const probe = { install: 1, remove: 0, kernel: false, qemu: false, security: 0, blocked: false, lines: [] };
     expect(changesBlocker(system({ check: { at, result: open }, probe: { at: '2026-11-27T09:00:00.000Z', result: probe } }))).toBe('noProbe');
     expect(changesBlocker(system({ check: { at, result: open }, probe: { at: '2026-11-27T10:01:00.000Z', result: probe } }))).toBeUndefined();
   });

@@ -22,11 +22,12 @@ Desktop app for macOS and Windows, in English and German (English by default, Ge
 ## 🎯 What it does
 
 - Shows one card per system listed in `systems.json` (Proxmox hosts, a Proxmox Backup Server, Docker VMs) with open packages, kernel state and, on the Docker VMs, new container versions from What's Up Docker, each with a link to its release notes (from the label `wud.link.changelog`, else derived from the image on GHCR, lscr.io or Docker Hub).
-- Updates system packages with `apt`, always showing a dry run first.
+- Updates system packages with `apt`, always showing a dry run first. Security updates (from Debian-Security) are marked on the card and listed first.
 - Updates single containers one service at a time.
 - Offers a reboot of the Proxmox host, the Backup Server, or a Docker VM marked `"rebootable": true`, when a new kernel is installed. After a reboot of the Proxmox host it waits for its VMs to answer again and checks them.
 - Removes old kernels once the new one runs, on Proxmox and on the Docker VMs.
 - Restarts the VMs that still run with the old QEMU after a Proxmox update.
+- Shows what [Lynis](https://cisofy.com/lynis/) found in its weekly security check of each system (warnings, suggestions, hardening index), in the tab “Security”. Lynis runs on the system itself; the app only reads its report.
 - Checks every system on its own when it starts and again every hour.
 - Writes a Markdown log for every run that changes something.
 
@@ -76,10 +77,13 @@ Open Homelab Update Center from Applications, Launchpad or Spotlight (on Windows
 5. Select “Reboot” once a new kernel is installed.
 6. After the reboot, select “Remove old kernels” to free the space of the kernels no longer needed. The running and the previous kernel stay.
 7. On the Proxmox host, select “Restart VMs” when VMs still run with the old QEMU.
+8. Open the tab “Security” on a system to see what Lynis found. Select “Check security” to run it now instead of waiting for Sunday. Select “Accept” on a finding you don't want to or can't change; it moves to “Hidden”, where “Show again” brings it back.
 
 ![A Proxmox host after the dry run: the packages it would install and the steps](docs/screenshots/system.png)
 
 ![A Docker VM: new container versions from What's Up Docker, each with its release notes](docs/screenshots/docker.png)
+
+![The tab “Security”: what Lynis found in its weekly check, with the hardening index](docs/screenshots/security.png)
 
 Closing the window quits the app. If a run is still going, the app asks first and quits once the run is done and its log is written.
 
@@ -98,7 +102,7 @@ The switch at the bottom of the sidebar sets the theme: light, dark or system. S
 
 ## 💾 Your data
 
-Everything lives in `~/Library/Application Support/Homelab Update Center/` (on Windows in `%LOCALAPPDATA%\Homelab Update Center\`): `server.json` while the app runs, `systems.json` with your systems, `settings.json` with language, theme and the collapsed sidebar, and one Markdown log per run in `logs/`. The app never deletes a log.
+Everything lives in `~/Library/Application Support/Homelab Update Center/` (on Windows in `%LOCALAPPDATA%\Homelab Update Center\`): `server.json` while the app runs, `systems.json` with your systems, `settings.json` with language, theme and the collapsed sidebar, `lynis.json` with the findings of Lynis you accepted, and one Markdown log per run in `logs/`. The app never deletes a log.
 
 On macOS the desktop app keeps the cache of its built-in browser in the same folder, on Windows in `%APPDATA%\Homelab Update Center\`.
 

@@ -264,6 +264,59 @@ describe('runs', () => {
     }
   });
 
+  it('keeps accepted findings of Lynis per system in lynis.json, also after a restart', async () => {
+    const key = "NETW-2705|Couldn't find 2 responsive nameservers|";
+    const accept = (url: string, tok: string, body: unknown) =>
+      call(`${url}/api/lynis/accept`, { method: 'POST', headers: { [TOKEN_HEADER]: tok, 'Content-Type': 'application/json' }, body });
+    const accepted = async (url: string, tok: string) =>
+      (JSON.parse((await call(`${url}/api/state`, { headers: { [TOKEN_HEADER]: tok } })).text) as StateView).systems[0].lynisAccepted;
+    expect((await accept(server.url, server.token, { system: 'nas', key, accept: true })).status).toBe(404);
+    expect((await accept(server.url, server.token, { system: 'pve', key: 'rm -rf', accept: true })).status).toBe(400);
+    expect((await accept(server.url, server.token, { system: 'pve', key, accept: 'yes' })).status).toBe(400);
+    expect((await accept(server.url, server.token, { system: 'pve', key, accept: true })).status).toBe(200);
+    expect(Object.keys((await accepted(server.url, server.token)) ?? {})).toEqual([key]);
+    const again = await startServer({ paths: p, config: CONFIG, readWudToken: noToken, port: 0, run: fakeRun });
+    try {
+      expect(Object.keys((await accepted(again.url, again.token)) ?? {})).toEqual([key]);
+      expect((await accept(again.url, again.token, { system: 'pve', key, accept: false })).status).toBe(200);
+      expect(await accepted(again.url, again.token)).toBeUndefined();
+      expect(JSON.parse(await readFile(p.lynis, 'utf8'))).toEqual({ accepted: {} });
+    } finally {
+      await again.close();
+    }
+  });
+
+  it('runs Lynis without a run log, then checks again', async () => {
+    const requests: string[] = [];
+    const other = await startServer({
+      paths: p,
+      config: CONFIG,
+      readWudToken: noToken,
+      port: 0,
+      run: async (_s, request, onLine) => {
+        requests.push(request);
+        const output = request === 'pruefen' ? '== kernel ==\nlaufend=1\ninstalliert=1\n== lynis ==\ninstalliert=ja\nlaeuft=nein\nende=2026-12-18T12:00:00+01:00\nhardening_index=64' : '== sicherheit ==';
+        output.split('\n').forEach(onLine);
+        return { code: 0, output };
+      },
+    });
+    try {
+      const r = await call(`${other.url}/api/run`, { method: 'POST', headers: { [TOKEN_HEADER]: other.token, 'Content-Type': 'application/json' }, body: { system: 'pve', command: 'sicherheit' } });
+      expect(r.status).toBe(200);
+      for (let i = 0; i < 50 && requests.length < 2; i++) await new Promise((res) => setTimeout(res, 20));
+      let s: StateView['systems'][number] | undefined;
+      for (let i = 0; i < 50 && (!s?.check || s.running); i++) {
+        await new Promise((res) => setTimeout(res, 20));
+        s = (JSON.parse((await call(`${other.url}/api/state`, { headers: { [TOKEN_HEADER]: other.token } })).text) as StateView).systems[0];
+      }
+      expect(requests).toEqual(['sicherheit', 'pruefen']);
+      expect(s?.check?.result.lynis?.report?.index).toBe(64);
+      expect(await readdir(p.logs).catch(() => [])).toEqual([]);
+    } finally {
+      await other.close();
+    }
+  });
+
   it('updates one service with the version from the last check, then checks again', async () => {
     const requests: string[] = [];
     const other = await startServer({

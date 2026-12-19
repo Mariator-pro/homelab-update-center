@@ -6,6 +6,7 @@ import { copyFile, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
 import { ConfigError, parseConfig, parseSystem } from '../core/config.ts';
+import { isFindingKey } from '../core/lynis.ts';
 import { parseApply, parseChanges, parseCheck, parseProbe, parseSetupChecks, problemOf } from '../core/parse.ts';
 import { ensureRoot, openOnComputer, SYSTEM32, type Paths } from '../core/paths.ts';
 import { writeRunLog } from '../core/runlog.ts';
@@ -228,6 +229,10 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
   let prefs: PrefsView = await readFile(o.paths.settings, 'utf8')
     .then((s) => (JSON.parse(s) as { ui?: PrefsView }).ui ?? {})
     .catch(() => ({}));
+  // lynis.json: the findings of Lynis accepted per system, key and time; missing or unreadable: none
+  let accepted: Record<string, Record<string, string>> = await readFile(o.paths.lynis, 'utf8')
+    .then((s) => (JSON.parse(s) as { accepted?: Record<string, Record<string, string>> }).accepted ?? {})
+    .catch(() => ({}));
   const clients = new Set<ServerResponse>();
   // first 16 hex digits of SHA-256, as the helper script reports itself
   const helperHash = o.helperFile ? await readFile(o.helperFile).then((b) => createHash('sha256').update(b).digest('hex').slice(0, 16), () => undefined) : undefined;
@@ -266,7 +271,7 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
   };
   await apply(o.config, o.configError);
 
-  const state = (): StateView => ({ systems: [...views.values()], logs: o.paths.logs, config: configView, ...(o.setupCommand && { setup: o.setupCommand }), appUpdate: o.appUpdates?.view() });
+  const state = (): StateView => ({ systems: [...views.values()].map((v) => (accepted[v.id] ? { ...v, lynisAccepted: accepted[v.id] } : v)), logs: o.paths.logs, config: configView, ...(o.setupCommand && { setup: o.setupCommand }), appUpdate: o.appUpdates?.view() });
 
   // Arguments the helper script needs from systems.json: the PBS night for a reboot of PBS, and the PBS VM with the
   // night for restarting the VMs of a pve. The helper script checks them again.
@@ -308,7 +313,7 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
   };
 
   // One run of the helper script: output live to the page, result parsed, every run logged (also failed ones) but
-  // „Prüfen“, which changes nothing (ADR 0026). auto: started by the automatic check, not by a click.
+  // „Prüfen“ and „Sicherheit prüfen“, which change nothing (ADR 0026). auto: started by the automatic check, not by a click.
   const startRun = (system: System, command: Command, args: string[] = [], auto = false) => {
     const v = views.get(system.id)!;
     const request = [command, ...args].join(' ');
@@ -344,7 +349,7 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
       }
       if (command === 'pruefen' && system.watcher) v.versions = { at, ...(await wud(system.watcher)) };
       const log =
-        command === 'pruefen'
+        command === 'pruefen' || command === 'sicherheit'
           ? undefined
           : await writeRunLog(o.paths, { system, command: request, start, end: new Date(), code: res.code, output: res.output }).catch((e) => {
               console.error(e);
@@ -364,9 +369,9 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
       delete v.running;
       delete v.updating;
       pushState();
-      // a fresh check after a container update, a system update or a kernel removal that went through; after a
-      // failed one its output stays on the page
-      if (['aktualisieren', 'ausfuehren', 'kernel-entfernen', 'pakete-entfernen', 'vms-neustarten'].includes(command) && res.code === 0) startRun(system, 'pruefen');
+      // a fresh check after a container update, a system update, a kernel removal or a run of Lynis (its report comes
+      // with „Prüfen“) that went through; after a failed one its output stays on the page
+      if (['aktualisieren', 'ausfuehren', 'kernel-entfernen', 'pakete-entfernen', 'vms-neustarten', 'sicherheit'].includes(command) && res.code === 0) startRun(system, 'pruefen');
       if (command === 'neustart' && res.code === 0) {
         // back after the reboot: check it; after pve also the VMs, which reboot with it
         const others = system.type === 'pve' ? SYSTEMS.filter((s) => s.pve === system.id) : [];
@@ -520,6 +525,20 @@ export async function startServer(o: ServerOptions): Promise<RunningServer> {
       const args = next.kind === 'version' ? [service, next.to] : [service];
       if (!args.every((a) => /^[a-z0-9._-]+$/.test(a))) throw new HttpError(400, 'invalidRequest', 'Odd characters in service or version.');
       startRun(system, 'aktualisieren', args);
+    },
+    // accept a finding of Lynis on one system, or show it again; only noted here, the system stays as it is
+    'POST /api/lynis/accept': async (req) => {
+      const b = await body<{ system?: string; key?: unknown; accept?: unknown }>(req);
+      if (!SYSTEMS.some((s) => s.id === b.system)) throw new HttpError(404, 'unknownSystem', 'No such system.');
+      if (!isFindingKey(b.key) || typeof b.accept !== 'boolean') throw new HttpError(400, 'invalidRequest', 'Unknown finding.');
+      const id = b.system!;
+      const mine = { ...accepted[id] };
+      if (b.accept) mine[b.key] = new Date().toISOString();
+      else delete mine[b.key];
+      accepted = { ...accepted, [id]: mine };
+      if (!Object.keys(mine).length) delete accepted[id];
+      await writeFile(o.paths.lynis, JSON.stringify({ accepted }, null, 2) + '\n');
+      pushState();
     },
     // language, light or dark and the collapsed sidebar, kept for the next start; each choice on its own
     'POST /api/prefs': async (req) => {

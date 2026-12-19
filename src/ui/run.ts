@@ -21,6 +21,7 @@ export const commandLabel = (t: Texts): Record<Command, string> => ({
   'kernel-entfernen': t.cleanup,
   'pakete-entfernen': t.packageCleanup,
   'vms-neustarten': t.vmRestart,
+  sicherheit: t.securityCheck,
   aktualisieren: t.update,
 });
 
@@ -35,6 +36,7 @@ export function runningText(t: Texts, s: SystemView): string {
     'vms-neustarten': t.vmRestarting,
     probe: t.probing,
     aenderungen: t.loadingChanges,
+    sicherheit: t.securityChecking,
   };
   return (s.running && texts[s.running]) || t.checking;
 }
@@ -120,5 +122,7 @@ export function useRun(onError: (f: Failure) => void) {
   // packages: for pakete-entfernen the list the question showed; the server refuses when its list differs
   const start = (system: string, command: Command, packages?: string[]) => send('/api/run', { system, command, ...(packages && { packages }) });
   const update = (system: string, service: string) => send('/api/update', { system, service });
-  return { start, update };
+  // accept a finding of Lynis (it moves to „Ausgeblendet“) or show it again
+  const accept = (system: string, key: string, accept: boolean) => send('/api/lynis/accept', { system, key, accept });
+  return { start, update, accept };
 }

@@ -1,0 +1,25 @@
+# Lynis Report
+report_version_major=1
+report_version_minor=0
+report_datetime_start=2026-12-13 05:12:03
+auditor=[Not Specified]
+lynis_version=3.1.4
+os=Linux
+hostname=example
+lynis_tests_done=267
+warning[]=NETW-2705|Couldn't find 2 responsive nameservers|-|-|
+warning[]=NETW-3015|Found promiscuous interface|tap100i0|text:Determine if this mode is required or whitelist interface in profile|
+warning[]=NETW-3015|Found promiscuous interface|tap101i0|text:Determine if this mode is required or whitelist interface in profile|
+warning[]=MAIL-8818|Found some information disclosure in SMTP banner (OS or software name)|-|-|
+suggestion[]=LYNIS|This release is more than 4 months old. Check the website or GitHub to see if there is an update available.|-|-|
+suggestion[]=SSH-7408|Consider hardening SSH configuration|MaxAuthTries (set 6 to 3)|-|
+suggestion[]=SSH-7408|Consider hardening SSH configuration|X11Forwarding (set YES to NO)|-|
+suggestion[]=KRNL-5788|Determine why /vmlinuz or /boot/vmlinuz is missing on this Debian/Ubuntu system.|/vmlinuz or /boot/vmlinuz|-|
+suggestion[]=KRNL-6000|One or more sysctl values differ from the scan profile and could be tweaked||Change sysctl value or disable test (skip-test=KRNL-6000:<sysctl-key>)|
+suggestion[]=FIRE-4513|Check iptables rules to see which rules are currently not used|-|-|
+suggestion[]=PKGS-7410|Remove any unneeded kernel packages|7 kernels|text:validate dpkg -l output and perform cleanup with apt autoremove|
+details[]=SSH-7408|sshd|desc:sshd option MaxAuthTries;field:MaxAuthTries;prefval:3;value:6;|
+details[]=KRNL-6000|sysctl|desc:Disable IP source routing;field:net.ipv4.conf.all.forwarding;prefval:0;value:1;|
+details[]=KRNL-6000|sysctl|desc:Restrict access to kernel symbols;field:kernel.kptr_restrict;prefval:2;value:0;|
+hardening_index=64
+report_datetime_end=2026-12-13 05:12:40

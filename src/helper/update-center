@@ -161,6 +161,42 @@ is_kernel_package() {
 	[[ $1 =~ ^(proxmox|pve)-(kernel|headers)-[0-9] || $1 =~ ^linux-(image|headers|kbuild)-[0-9] ]]
 }
 
+# Lynis (spec/capabilities/security-check.md): only read here. The package's lynis.timer runs it (weekly, set by
+# update-center-setup fix lynis), and its report stays on the system, so the app shows it again after a restart.
+LYNIS_REPORT=/var/log/lynis-report.dat
+
+lynis_section() {
+	local next end
+	section lynis
+	if ! command -v lynis >/dev/null 2>&1; then
+		echo "installiert=nein"
+		return 0
+	fi
+	echo "installiert=ja"
+	if systemctl is-active --quiet lynis.service; then echo "laeuft=ja"; else echo "laeuft=nein"; fi
+	# "Sun 2026-12-20 05:13:22 CET", empty or n/a without an active timer
+	next=$(systemctl show -p NextElapseUSecRealtime --value lynis.timer 2>/dev/null || true)
+	if [ -n "$next" ] && [ "$next" != n/a ] && next=$(date -d "$next" -Iseconds 2>/dev/null); then
+		echo "naechster=$next"
+	fi
+	[ -r "$LYNIS_REPORT" ] || return 0
+	end=$(sed -n 's/^report_datetime_end=//p' "$LYNIS_REPORT" | head -n 1)
+	if [ -n "$end" ] && end=$(date -d "$end" -Iseconds 2>/dev/null); then
+		echo "ende=$end"
+	fi
+	grep -E '^(hardening_index|lynis_version|lynis_tests_done)=' "$LYNIS_REPORT" || true
+	section lynis-befunde
+	grep -E '^(warning\[\]|suggestion\[\])=|^details\[\]=KRNL-6000\|' "$LYNIS_REPORT" || true
+}
+
+# runs Lynis now through the package's own service and waits for it; it changes nothing on the system
+cmd_sicherheit() {
+	command -v lynis >/dev/null 2>&1 || fail "Lynis isn't installed. Set it up with: update-center-setup fix lynis" 1
+	section sicherheit
+	systemctl start --wait lynis.service || fail "Lynis didn't finish. See journalctl -u lynis.service on the system." 1
+	lynis_section
+}
+
 cmd_pruefen() {
 	local system=$1 status=0 err
 
@@ -185,6 +221,7 @@ cmd_pruefen() {
 
 	kernel_section
 	last_apply_section
+	lynis_section
 
 	case $system in
 		pve)
@@ -650,7 +687,7 @@ done
 
 # check the request completely before doing anything
 case ${words[0]} in
-	pruefen|probe|aenderungen|ausfuehren|kernel-entfernen|einrichtung-pruefen)
+	pruefen|probe|aenderungen|ausfuehren|kernel-entfernen|einrichtung-pruefen|sicherheit)
 		[ ${#words[@]} -eq 1 ] || fail "${words[0]} takes no further arguments"
 		;;
 	pakete-entfernen)
@@ -700,5 +737,6 @@ case ${words[0]} in
 	pakete-entfernen) cmd_kernel_entfernen "$system" "${words[1]}" ;;
 	vms-neustarten) cmd_vms_neustarten "$system" ;;
 	einrichtung-pruefen) cmd_einrichtung_pruefen "$system" ;;
+	sicherheit) cmd_sicherheit ;;
 	aktualisieren) cmd_aktualisieren "$system" "${words[@]:1}" ;;
 esac

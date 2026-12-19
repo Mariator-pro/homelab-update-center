@@ -1,4 +1,5 @@
 // Reads the output of the helper script: sections that start with "== name ==" (spec/architecture.md).
+import { parseLynis, type LynisState } from './lynis.ts';
 
 export type Sections = Map<string, string[]>;
 
@@ -31,7 +32,12 @@ export interface Package {
   name: string;
   from: string;
   to: string;
+  suite: string; // where apt takes the new version from, e.g. "stable" or "stable-security"
+  security: boolean; // from a security suite (Debian-Security)
 }
+
+// a suite of the Debian security archive: "stable-security", "trixie-security"
+const isSecuritySuite = (suite: string) => suite.endsWith('-security');
 
 export interface Container {
   service: string;
@@ -52,10 +58,12 @@ export interface CheckResult {
   autoremove?: { packages: string[]; failed: boolean }; // what apt-get autoremove would remove
   applyRunning: boolean; // a system update still runs on the system (e.g. after the SSH connection dropped)
   lastApply?: { log: string; exit?: string }; // log file on the system and exit code of apt-get
+  lynis?: LynisState; // undefined from a helper script that does not know Lynis yet
 }
 
-// "pve-manager/stable 9.2.32 all [upgradable from: 9.2.28]"
-const PACKAGE = /^([^/\s]+)\/\S+ (\S+) \S+ \[upgradable from: ([^\]]+)\]/;
+// "pve-manager/stable 9.2.32 all [upgradable from: 9.2.28]"; one version may come from several suites,
+// "openssl/stable-security,stable 3.5.1-1+deb13u1 amd64 [upgradable from: 3.5.1-1]"
+const PACKAGE = /^([^/\s]+)\/(\S+) (\S+) \S+ \[upgradable from: ([^\]]+)\]/;
 
 export function parseCheck(text: string): CheckResult {
   const s = sections(text);
@@ -72,7 +80,10 @@ export function parseCheck(text: string): CheckResult {
     listUpdated: s.get('paketliste')?.[0] === 'apt-get update: ok',
     packages: (s.get('pakete') ?? []).flatMap((line) => {
       const m = PACKAGE.exec(line);
-      return m ? [{ name: m[1], to: m[2], from: m[3] }] : [];
+      if (!m) return [];
+      const suites = m[2].split(',');
+      const security = suites.find(isSecuritySuite);
+      return [{ name: m[1], to: m[3], from: m[4], suite: security ?? suites[0], security: !!security }];
     }),
     kernel: { running: kernel.laufend ?? '', installed: kernel.installiert ?? '', rebootPending: kernel.neustart === 'ja' },
     ...(helper && { helper }),
@@ -90,6 +101,7 @@ export function parseCheck(text: string): CheckResult {
         failed: autoremove.includes('fehler=ja'),
       },
     }),
+    ...(s.has('lynis') && { lynis: parseLynis(values(s.get('lynis')), s.get('lynis-befunde')) }),
     applyRunning: apply.laeuft === 'ja',
     vmRestartRunning: values(s.get('vm-neustart')).laeuft === 'ja',
     ...(apply.log && { lastApply: { log: apply.log, ...(apply.ergebnis && { exit: apply.ergebnis }) } }),
@@ -125,10 +137,15 @@ export interface ProbeResult {
   remove: number;
   kernel: boolean;
   qemu: boolean;
+  security: number; // packages the dry run installs from a security suite
   blocked: boolean; // the important package of the system would be removed
   reason?: string;
   lines: string[]; // the Inst and Remv lines
 }
+
+// "Inst zstd [1.5.7+dfsg-1] (1.5.7+dfsg-1+deb13u1 Debian-Security:13/stable-security [amd64])": each source is
+// "Label:Version/Suite" or "Label:Suite", several separated by ", ", the architecture last
+const SECURITY_INST = /[:/][^\s,:/]+-security(, | \[)/;
 
 export function parseProbe(text: string): ProbeResult {
   const s = sections(text);
@@ -139,6 +156,7 @@ export function parseProbe(text: string): ProbeResult {
     remove: Number(sum.entfernen ?? 0),
     kernel: sum.kernel === 'ja',
     qemu: sum.qemu === 'ja',
+    security: (s.get('probe') ?? []).filter((l) => l.startsWith('Inst ') && SECURITY_INST.test(l)).length,
     blocked: lock.abbruch === 'ja',
     ...(lock.grund && { reason: lock.grund }),
     lines: s.get('probe') ?? [],
