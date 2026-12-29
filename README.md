@@ -21,7 +21,7 @@ Desktop app for macOS and Windows, in English and German (English by default, Ge
 
 ## 🎯 What it does
 
-- Shows one card per system listed in `systems.json` (Proxmox hosts, a Proxmox Backup Server, Docker VMs) with open packages, kernel state and, on the Docker VMs, new container versions from What's Up Docker, each with a link to its release notes (from the label `wud.link.changelog`, else derived from the image on GHCR, lscr.io or Docker Hub).
+- Shows one card per system listed in `systems.json` (Proxmox hosts, a Proxmox Backup Server, Docker VMs) with open packages, kernel state and, on the Docker VMs, new container versions from What's Up Docker, each with a link to its release notes (from the label `wud.link.changelog`, else derived from the image on GHCR or lscr.io, the release page What's Up Docker knows, or the tag list on Docker Hub).
 - Updates system packages with `apt`, always showing a dry run first. Security updates (from Debian-Security) are marked on the card and listed first.
 - Updates single containers one service at a time.
 - Offers a reboot of the Proxmox host, the Backup Server, or a Docker VM marked `"rebootable": true`, when a new kernel is installed. After a reboot of the Proxmox host it waits for its VMs to answer again and checks them.

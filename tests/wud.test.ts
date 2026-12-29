@@ -7,7 +7,7 @@ import { readToken, releaseLink, toServices, wudClient } from '../src/core/wud.t
 
 // Shapes after openapi.yaml of WUD 9.8.0.
 const containers = [
-  { name: 'gitea', watcher: 'local', labels: { 'com.docker.compose.service': 'gitea' }, updateAvailable: true, updateKind: { kind: 'tag', localValue: '1.25.1', remoteValue: '1.25.2' }, link: 'https://github.com/go-gitea/gitea/releases/tag/v1.25.2' },
+  { name: 'gitea', watcher: 'local', labels: { 'com.docker.compose.service': 'gitea', 'wud.link.changelog': 'https://github.com/go-gitea/gitea/releases/tag/v${raw}' } as Record<string, string>, updateAvailable: true, updateKind: { kind: 'tag', localValue: '1.25.1', remoteValue: '1.25.2' }, result: { tag: '1.25.2', changelogUrl: 'https://github.com/go-gitea/gitea/releases/tag/v1.25.2' } },
   { name: 'docker-uptime-kuma-1', watcher: 'docker2', labels: { 'com.docker.compose.service': 'uptime-kuma' }, updateAvailable: true, updateKind: { kind: 'digest' } },
   { name: 'homepage', watcher: 'local', updateAvailable: false, updateKind: { kind: 'unknown' } },
 ];
@@ -22,7 +22,7 @@ describe('new versions from What’s Up Docker', () => {
   });
 
   it('derives the release notes from the image when the label gives no https link', () => {
-    const at = (url: string, name: string, link?: string) => releaseLink({ link, image: { name, registry: { url } } });
+    const at = (url: string, name: string, link?: string) => releaseLink({ labels: link ? { 'wud.link.changelog': link } : {}, image: { name, registry: { url } } }, undefined, link);
     expect(at('https://ghcr.io/v2', 'go-gitea/gitea', 'https://gitea.com/changes')).toBe('https://gitea.com/changes');
     expect(at('https://ghcr.io/v2', 'netalertx/netalertx', 'http://example.com')).toBe('https://github.com/netalertx/netalertx/releases');
     expect(at('https://lscr.io/v2', 'linuxserver/sonarr')).toBe('https://github.com/linuxserver/docker-sonarr/releases');
@@ -34,7 +34,7 @@ describe('new versions from What’s Up Docker', () => {
   });
 
   it('links a new tag to its own release', () => {
-    const at = (url: string, name: string, link?: string) => releaseLink({ link, image: { name, registry: { url } } }, 'v1.2.0');
+    const at = (url: string, name: string, link?: string) => releaseLink({ labels: link ? { 'wud.link.changelog': link } : {}, image: { name, registry: { url } } }, 'v1.2.0', link);
     expect(at('https://ghcr.io/v2', 'gethomepage/homepage')).toBe('https://github.com/gethomepage/homepage/releases/tag/v1.2.0');
     expect(at('https://lscr.io/v2', 'linuxserver/sonarr')).toBe('https://github.com/linuxserver/docker-sonarr/releases/tag/v1.2.0');
     expect(at('https://registry-1.docker.io/v2', 'louislam/uptime-kuma')).toBe('https://hub.docker.com/r/louislam/uptime-kuma/tags?name=v1.2.0');
@@ -48,6 +48,32 @@ describe('new versions from What’s Up Docker', () => {
     });
     expect(toServices([{ name: 'homepage', watcher: 'local', image: { name: 'gethomepage/homepage', registry: { url: 'https://ghcr.io/v2' } }, updateAvailable: true, updateKind: { kind: 'tag', remoteValue: 'v1.2.0' } }])).toEqual({
       homepage: { kind: 'version', to: 'v1.2.0', link: 'https://github.com/gethomepage/homepage/releases/tag/v1.2.0', installedLink: 'https://github.com/gethomepage/homepage/releases' },
+    });
+  });
+
+  it('uses the release page What’s Up Docker found, but only its own label goes before ghcr.io and lscr.io', () => {
+    const at = (url: string, name: string, changelog: string) => releaseLink({ image: { name, registry: { url } } }, '1.2.0', changelog);
+    const releases = 'https://github.com/owner/repo/releases';
+    expect(at('https://registry-1.docker.io/v2', 'a/b', releases)).toBe(releases);
+    expect(at('https://quay.io/v2', 'a/b', releases)).toBe(releases);
+    expect(at('https://ghcr.io/v2', 'a/b', releases)).toBe('https://github.com/a/b/releases/tag/v1.2.0');
+    expect(at('https://registry-1.docker.io/v2', 'a/b', 'http://example.com')).toBe('https://hub.docker.com/r/a/b/tags?name=1.2.0');
+  });
+
+  // Shape of WUD 9.12.0: link leads to the docs, the changelog has its own fields.
+  it('ignores link and tells the notes of the new version from those of the running one', () => {
+    const image = (name: string, value: string, url = 'https://registry-1.docker.io/v2') => ({ name, registry: { url }, tag: { value } });
+    const update = (remoteValue: string) => ({ updateAvailable: true, updateKind: { kind: 'tag', remoteValue } });
+    const ntfy = { name: 'ntfy', watcher: 'local', link: 'https://docs.ntfy.sh/', changelogUrl: 'https://github.com/binwiederhier/ntfy/releases', image: image('binwiederhier/ntfy', 'v2.39.0'), ...update('v2.40.0') };
+    const notes = 'https://github.com/paperless-ngx/paperless-ngx/releases/tag/v';
+    const paperless = {
+      name: 'paperless', watcher: 'local', link: 'https://docs.paperless-ngx.com/', labels: { 'wud.link.changelog': `${notes}\${raw}` },
+      changelogUrl: `${notes}3.6.3`, result: { tag: '3.7.0', changelogUrl: `${notes}3.7.0` },
+      image: image('paperless-ngx/paperless-ngx', '3.6.3', 'https://ghcr.io/v2'), ...update('3.7.0'),
+    };
+    expect(toServices([ntfy, paperless])).toEqual({
+      ntfy: { kind: 'version', to: 'v2.40.0', link: ntfy.changelogUrl, installedLink: ntfy.changelogUrl },
+      paperless: { kind: 'version', to: '3.7.0', link: `${notes}3.7.0`, installedLink: `${notes}3.6.3` },
     });
   });
 

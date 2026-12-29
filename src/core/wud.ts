@@ -23,22 +23,27 @@ export function readToken(file = paths().wudToken, platform = process.platform, 
 interface WudContainer {
   name: string;
   watcher: string;
-  link?: string; // from the label wud.link.changelog
+  changelogUrl?: string; // of the running version: from the label wud.link.changelog, else the releases of the source repo
   labels?: Record<string, string>;
   image?: { name?: string; registry?: { url?: string }; tag?: { value?: string } }; // registry.url like https://ghcr.io/v2
   updateAvailable?: boolean;
   updateKind?: { kind?: string; remoteValue?: string };
-  result?: { tag?: string };
+  result?: { tag?: string; changelogUrl?: string }; // changelogUrl of the new version, only with the label
 }
 
 // Docker Hub under the names the registry goes by.
 const HUB = new Set(['registry-1.docker.io', 'docker.io', 'index.docker.io', 'registry.hub.docker.com']);
 
-// Release notes: the label wud.link.changelog if it is an https link, else a page derived from the image. With a new
+const CHANGELOG_LABEL = 'wud.link.changelog';
+
+// Release notes: the label wud.link.changelog if it gives an https link, else a page derived from the image. With a new
 // tag, the page of that release on GitHub (with a v in front of a tag that starts with a digit) or the tag list on
-// Docker Hub filtered to it. Other registries than these get no link.
-export function releaseLink(c: Pick<WudContainer, 'link' | 'image'>, tag?: string): string | undefined {
-  if (c.link && URL.parse(c.link)?.protocol === 'https:') return c.link;
+// Docker Hub filtered to it. Outside ghcr.io and lscr.io the release page What's Up Docker found itself goes first, for
+// example from the label org.opencontainers.image.source of the image. Anything else gets no link.
+// changelog: changelogUrl of What's Up Docker for that version. Its field link is no use, it may lead to the docs.
+export function releaseLink(c: Pick<WudContainer, 'image' | 'labels'>, tag?: string, changelog?: string): string | undefined {
+  const known = changelog && URL.parse(changelog)?.protocol === 'https:' ? changelog : undefined;
+  if (known && c.labels?.[CHANGELOG_LABEL]) return known;
   const name = c.image?.name;
   const url = c.image?.registry?.url;
   if (!name || !url) return undefined;
@@ -50,6 +55,7 @@ export function releaseLink(c: Pick<WudContainer, 'link' | 'image'>, tag?: strin
   if (host === 'ghcr.io' && parts.length === 2) return `https://github.com/${name}/releases${release}`;
   if (host === 'lscr.io' && parts.length === 2 && parts[0] === 'linuxserver')
     return `https://github.com/linuxserver/docker-${parts[1]}/releases${release}`;
+  if (known) return known;
   if (host && HUB.has(host)) {
     if (parts.length === 1 || (parts.length === 2 && parts[0] === 'library'))
       return `https://hub.docker.com/_/${parts.at(-1)}/tags${filter}`;
@@ -65,12 +71,11 @@ export function toServices(containers: WudContainer[]): Record<string, NewVersio
     const service = c.labels?.['com.docker.compose.service'] ?? c.name;
     const kind = c.updateKind?.kind;
     const to = c.updateKind?.remoteValue ?? c.result?.tag;
-    const url = releaseLink(c, kind === 'tag' ? to : undefined);
+    const url = releaseLink(c, kind === 'tag' ? to : undefined, c.result?.changelogUrl ?? c.changelogUrl);
     const link = url ? { link: url } : {};
     // The running tag: its own release only if it reads as a version, for "latest" or "2" the page of all releases.
-    // The label wud.link.changelog counts only without an update; with one it is the link of the new version.
     const tag = c.image?.tag?.value;
-    const installedUrl = releaseLink(c.updateAvailable ? { image: c.image } : c, tag && /^v?\d+\.\d+/.test(tag) ? tag : undefined);
+    const installedUrl = releaseLink(c, tag && /^v?\d+\.\d+/.test(tag) ? tag : undefined, c.changelogUrl);
     const installed = installedUrl ? { installedLink: installedUrl } : {};
     if (!c.updateAvailable) out[service] = { kind: 'current', ...installed };
     else if (kind === 'tag' && to) out[service] = { kind: 'version', to, ...link, ...installed };
