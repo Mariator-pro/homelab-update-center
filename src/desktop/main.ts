@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { app, BrowserWindow, dialog, screen, session, shell } from 'electron';
 import { ensureRoot, paths } from '../core/paths.ts';
 import { readConfig } from '../core/config.ts';
+import { INTRO_PARAM } from '../server/api.ts';
 import { noteRunning, running } from '../server/running.ts';
 import { startServer, type RunningServer } from '../server/server.ts';
 import { appUpdates } from './update.ts';
@@ -53,6 +54,7 @@ function openWindow(url: string, open: string): BrowserWindow {
     minWidth: 900,
     minHeight: 600,
     title: texts().title,
+    show: false,
   });
   // Electron's default menu has nothing the app needs on Windows (and offers reload and developer tools)
   if (process.platform !== 'darwin') win.removeMenu();
@@ -74,7 +76,12 @@ function openWindow(url: string, open: string): BrowserWindow {
     e.preventDefault();
     app.quit();
   });
-  void win.loadURL(open);
+  const address = new URL(open);
+  address.searchParams.set(INTRO_PARAM, '1');
+  // shown once the page is there, else an empty light window flashes before the dark start animation
+  void win.loadURL(address.href).finally(() => {
+    if (!win.isDestroyed()) win.show();
+  });
   return win;
 }
 

@@ -6,6 +6,8 @@ export const TOKEN_HEADER = 'x-update-center-token';
 export const TOKEN_HASH = 'token';
 export const TOKEN_META = 'update-center-token';
 export const PREFS_META = 'update-center-prefs';
+// In the address the desktop app opens its window at: the page plays the start animation.
+export const INTRO_PARAM = 'intro';
 
 // Choices made in the interface. The server keeps them: the port changes with every start, and the browser keeps
 // what a page stores per port.
